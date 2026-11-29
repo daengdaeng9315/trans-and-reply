@@ -59,7 +59,11 @@
 APK: `app/build/outputs/apk/release/app-release.apk`
 
 GitHub Actions(`.github/workflows/build-apk.yml`)가 main 푸시마다 APK를 빌드해 artifact로 올리고,
-`v*` 태그를 푸시하면 같은 APK를 Releases에 첨부합니다.
+`v*` 태그를 푸시하면 같은 APK를 Releases에 첨부합니다. 빌드 로직은 `scripts/ci-build.sh`에 모델 두었습니다.
+
+> 이 저장소를 관리하는 GitHub 앱에는 `workflows` 권한이 없어, `.github/workflows/build-apk.yml`만은
+> 저장소 초기 설정 때 직접 만들었습니다. 그 뒤로는 CI가 알아서 돌아갑니다.
+> 붙여 넣을 내용은 `ci/README.md`에 있습니다.
 
 서명은 `signing/travelcoach.p12.b64`(PKCS12, RSA 2048)를 빌드할 때 풀어서 사용합니다.
 Nexus의 권한 승인이 **서명 인증서**에 묶이므로, 이 키를 바꾸면 재설치·재승인이 필요합니다.
