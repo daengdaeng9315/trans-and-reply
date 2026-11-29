@@ -20,6 +20,36 @@ enum class CoachLanguage(
     }
 }
 
+/**
+ * Which microphone hears the other person. The glasses mic is aimed at the
+ * wearer's mouth, so it only catches the wearer's own voice; the phone mic hears
+ * the room and is therefore the default when listening to the other person.
+ */
+enum class CoachMicSource(
+    val id: String,
+    val label: String,
+    val shortLabel: String,
+    val detail: String,
+) {
+    PHONE(
+        "phone",
+        "폰 마이크 (상대방·주위 소리)",
+        "폰 마이크",
+        "폰이 주위 소리를 들어 상대방 말을 알아듣습니다 · 기본",
+    ),
+    GLASSES(
+        "glasses",
+        "안경 마이크 (내 목소리)",
+        "안경 마이크",
+        "안경 마이크는 착용자 입 쪽 소리만 잡습니다 · 내 말 확인용",
+    ),
+    ;
+
+    companion object {
+        fun fromId(id: String?): CoachMicSource = entries.firstOrNull { it.id == id } ?: PHONE
+    }
+}
+
 /** One suggested thing the wearer can say back. */
 data class CoachReply(
     val text: String,
@@ -120,7 +150,10 @@ data class CoachResult(
 data class CoachState(
     val result: CoachResult?,
     val language: CoachLanguage,
+    val micSource: CoachMicSource,
     val listening: Boolean,
     val busy: Boolean,
     val status: String,
+    /** True once a listen attempt found no RECORD_AUDIO grant, so the phone screen can lead with it. */
+    val micPermissionNeeded: Boolean = false,
 )

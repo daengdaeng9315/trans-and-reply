@@ -28,6 +28,7 @@ object CoachRuntime {
     private var listening = false
     private var busy = false
     private var status = ""
+    private var micPermissionNeeded = false
 
     fun init(context: Context) {
         if (ready) return
@@ -44,9 +45,11 @@ object CoachRuntime {
         return CoachState(
             result = result,
             language = store.language,
+            micSource = store.micSource,
             listening = listening,
             busy = busy,
             status = status,
+            micPermissionNeeded = micPermissionNeeded,
         )
     }
 
@@ -75,6 +78,18 @@ object CoachRuntime {
     fun setStatus(message: String) {
         ensureReady()
         status = message
+        emit()
+    }
+
+    /**
+     * Remembers that a listen attempt found no phone-microphone grant, so the
+     * settings screen can put the permission button first instead of leaving the
+     * wearer to find it.
+     */
+    fun setMicPermissionNeeded(value: Boolean) {
+        ensureReady()
+        if (micPermissionNeeded == value) return
+        micPermissionNeeded = value
         emit()
     }
 

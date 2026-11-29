@@ -23,6 +23,11 @@ class CoachStore(context: Context) {
         get() = CoachLanguage.fromCode(prefs.getString(KEY_LANGUAGE, CoachLanguage.JAPANESE.code))
         set(value) = prefs.edit().putString(KEY_LANGUAGE, value.code).apply()
 
+    /** Where "듣기" listens from: the phone's microphone unless the wearer changes it. */
+    var micSource: CoachMicSource
+        get() = CoachMicSource.fromId(prefs.getString(KEY_MIC_SOURCE, CoachMicSource.PHONE.id))
+        set(value) = prefs.edit().putString(KEY_MIC_SOURCE, value.id).apply()
+
     /** Optional scene hint the wearer types once ("편의점", "호텔 체크인"). */
     var hint: String
         get() = prefs.getString(KEY_HINT, "").orEmpty()
@@ -57,6 +62,7 @@ class CoachStore(context: Context) {
         private const val KEY_API_KEY = "api_key"
         private const val KEY_MODEL = "model"
         private const val KEY_LANGUAGE = "language"
+        private const val KEY_MIC_SOURCE = "mic_source"
         private const val KEY_HINT = "hint"
         private const val KEY_LAST_RESULT = "last_result"
     }

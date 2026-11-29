@@ -15,7 +15,7 @@ import org.json.JSONObject
 object CoachInk {
     const val PAGE = """
 <script type="application/json" def>
-{"data":{"st":"","tr":"","src":"","ctx":"","empty":true,"replies":[]}}
+{"data":{"mic":"듣기 · 폰 마이크","st":"","tr":"","src":"","ctx":"","empty":true,"replies":[]}}
 </script>
 <page>
   <view class="page">
@@ -42,7 +42,7 @@ object CoachInk {
     </view>
     <view class="bar">
       <view class="btn" bindtap="listen">
-        <text class="btn-t">듣기</text>
+        <text class="btn-t">{{ mic }}</text>
       </view>
       <view class="btn ghost" bindtap="close">
         <text class="btn-ghost">닫기</text>
@@ -75,7 +75,7 @@ object CoachInk {
   line-height: 30rpx;
 }
 .state {
-  color: var(--color-text-secondary);
+  color: var(--color-text-primary);
   font-size: 20rpx;
   line-height: 26rpx;
 }
@@ -103,25 +103,23 @@ object CoachInk {
 }
 .tag {
   color: var(--color-primary);
-  font-size: 20rpx;
+  font-size: 22rpx;
   font-weight: 700;
-  line-height: 26rpx;
-  opacity: 0.85;
+  line-height: 28rpx;
 }
 .tr {
   color: var(--color-text-primary);
-  font-size: 30rpx;
+  font-size: 36rpx;
   font-weight: 700;
-  line-height: 38rpx;
+  line-height: 46rpx;
 }
 .src {
-  color: var(--color-text-secondary);
+  color: var(--color-text-primary);
   font-size: 22rpx;
   line-height: 30rpx;
-  opacity: 0.8;
 }
 .ctx {
-  color: var(--color-text-secondary);
+  color: var(--color-primary);
   font-size: 20rpx;
   line-height: 28rpx;
 }
@@ -136,27 +134,27 @@ object CoachInk {
   border-radius: var(--radius-sm, 12rpx);
 }
 .rep-t {
-  color: var(--color-text-primary);
+  color: var(--color-primary);
   font-size: 26rpx;
   font-weight: 700;
   line-height: 32rpx;
 }
 .rep-p {
   color: var(--color-text-primary);
-  font-size: 20rpx;
-  line-height: 26rpx;
-  opacity: 0.85;
+  font-size: 28rpx;
+  font-weight: 700;
+  line-height: 36rpx;
 }
 .rep-k {
-  color: var(--color-text-secondary);
-  font-size: 18rpx;
-  line-height: 24rpx;
-  opacity: 0.7;
+  color: var(--color-text-primary);
+  font-size: 22rpx;
+  font-weight: 700;
+  line-height: 30rpx;
 }
 .hint {
-  color: var(--color-text-secondary);
-  font-size: 20rpx;
-  line-height: 28rpx;
+  color: var(--color-text-primary);
+  font-size: 22rpx;
+  line-height: 30rpx;
 }
 .bar {
   display: flex;
@@ -186,7 +184,7 @@ object CoachInk {
   line-height: 30rpx;
 }
 .btn-ghost {
-  color: var(--color-text-secondary);
+  color: var(--color-text-primary);
   font-size: 24rpx;
   font-weight: 700;
   line-height: 30rpx;
@@ -206,6 +204,7 @@ object CoachInk {
             )
         }
         return JSONObject()
+            .put("mic", (if (state.listening) "멈추기 · " else "듣기 · ") + state.micSource.shortLabel)
             .put("st", clip(state.status, 60))
             .put("tr", result?.translation.orEmpty().ifBlank { "듣기를 눌러 보세요" })
             .put("src", result?.original.orEmpty())

@@ -40,10 +40,11 @@ object CoachPages {
         rows += PageRow(
             id = "listen",
             label = if (state.listening) "듣는 중… 멈추기" else "상대방 말 듣기",
-            sub = if (state.listening) {
-                "말이 끝나면 자동으로 번역합니다"
-            } else {
-                "안경 마이크로 ${language.sayWord}를 듣습니다 · 한 번 누르고 이야기하세요"
+            sub = when {
+                state.listening -> "말이 끝나면 자동으로 번역합니다"
+                state.micSource == CoachMicSource.PHONE && state.micPermissionNeeded ->
+                    "폰 설정에서 마이크 권한을 먼저 허용해 주세요"
+                else -> "${state.micSource.shortLabel}로 ${language.sayWord}를 듣습니다 · 한 번 누르고 이야기하세요"
             },
             target = PageTarget.Action(if (state.listening) ACTION_STOP else ACTION_LISTEN),
         )
@@ -91,7 +92,13 @@ object CoachPages {
         }
 
         val statusText = buildString {
-            if (state.status.isNotBlank()) append(state.status)
+            if (state.micSource == CoachMicSource.PHONE && state.micPermissionNeeded) {
+                append("폰 설정에서 마이크 권한을 먼저 허용해 주세요")
+            }
+            if (state.status.isNotBlank()) {
+                if (isNotEmpty()) append(" · ")
+                append(state.status)
+            }
             if (result != null) {
                 if (isNotEmpty()) append(" · ")
                 append(result.context.ifBlank { result.tip.ifBlank { "추천 대답을 눌러 안경에서 바로 들려주세요" } })
@@ -108,6 +115,7 @@ object CoachPages {
                 text = clip(statusText, 240),
                 facts = listOf(
                     PageFact("lang", "언어", language.label),
+                    PageFact("mic", "마이크", state.micSource.shortLabel),
                     PageFact("state", "상태", when {
                         state.busy -> "번역 중"
                         state.listening -> "듣는 중"

@@ -3,11 +3,15 @@
 
     <!-- Gemini API calls go out from the phone over its own network stack. -->
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- The phone-side test screen listens with Android's SpeechRecognizer.
-         This is a platform permission of the plugin's own settings UI, not the
-         Nexus `microphone` capability (glasses audio arrives over the hub). -->
+    <!-- "듣기" listens with the phone's own SpeechRecognizer: the glasses mic only
+         hears the wearer, the phone hears the room. This is a platform permission
+         of the plugin's own microphone use, not the Nexus `microphone` capability
+         (glasses audio arrives over the hub). -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- While the phone listens for the other person, the session service holds the
+         microphone foreground type so Android 11+ keeps the mic open. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
     <!-- Deliberately no POST_NOTIFICATIONS: plugin foreground services stay invisible;
@@ -41,7 +45,7 @@
         <service
             android:name=".TravelCoachService"
             android:exported="true"
-            android:foregroundServiceType="specialUse">
+            android:foregroundServiceType="specialUse|microphone">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="glasses-session" />

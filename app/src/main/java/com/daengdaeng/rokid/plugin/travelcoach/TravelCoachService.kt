@@ -1,5 +1,6 @@
 package com.daengdaeng.rokid.plugin.travelcoach
 
+import android.content.pm.ServiceInfo
 import android.os.Handler
 import android.os.Looper
 import android.view.KeyEvent
@@ -43,6 +44,7 @@ class TravelCoachService : NexusPluginService() {
     private var ink: NexusInkSurfaceSession? = null
     private var readerSurface: NexusSurfaceSession? = null
     private var speech: NexusSpeechSession? = null
+    private var phoneSpeech: PhoneSpeechSession? = null
     private var tts: NexusTtsSession? = null
 
     private var lastPageRequest: NexusPageRequest? = null
@@ -67,6 +69,8 @@ class TravelCoachService : NexusPluginService() {
         pendingPush = null
         speech?.stop()
         speech = null
+        phoneSpeech?.destroy()
+        phoneSpeech = null
         tts?.close()
         tts = null
         ink = null
@@ -136,6 +140,9 @@ class TravelCoachService : NexusPluginService() {
     override fun onNexusClose() {
         speech?.stop()
         speech = null
+        phoneSpeech?.destroy()
+        phoneSpeech = null
+        releaseNexusOngoingWork()
         tts?.close()
         tts = null
         ink = null
@@ -301,10 +308,69 @@ class TravelCoachService : NexusPluginService() {
     // ---- speech in ---------------------------------------------------------
 
     private fun toggleListening() {
-        if (speech != null) stopListening() else startListening()
+        if (speech != null || phoneSpeech != null) stopListening() else startListening()
     }
 
+    /**
+     * "듣기" always means "hear the other person", so the phone microphone answers
+     * by default; the glasses microphone stays available for the wearer's own voice.
+     */
     private fun startListening() {
+        if (speech != null || phoneSpeech != null) return
+        if (CoachRuntime.settings.micSource == CoachMicSource.PHONE) {
+            startPhoneListening()
+        } else {
+            startGlassesListening()
+        }
+    }
+
+    /**
+     * The phone listens around the wearer while the plugin is not the visible app,
+     * so the session notification is promoted with the microphone foreground type
+     * first (Android 11+); the hold is released the moment the utterance ends.
+     */
+    private fun startPhoneListening() {
+        if (!PhoneSpeechSession.hasPermission(this)) {
+            CoachRuntime.setListening(false, PhoneSpeechSession.MESSAGE_PERMISSION)
+            CoachRuntime.setMicPermissionNeeded(true)
+            return
+        }
+        CoachRuntime.setMicPermissionNeeded(false)
+        holdNexusOngoingWork(ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+        val language = CoachRuntime.settings.language
+        val session = PhoneSpeechSession(
+            context = this,
+            language = language,
+            onReady = { CoachRuntime.setListening(true, "듣는 중… 말이 끝나면 번역합니다") },
+            onPartial = { text ->
+                if (text.isNotBlank()) CoachRuntime.setStatus("듣는 중… " + CoachPages.clip(text, 30))
+            },
+            onFinal = { text ->
+                finishPhoneListening()
+                CoachRuntime.setListening(false, "")
+                if (text.isNotBlank()) {
+                    CoachRuntime.submit(text)
+                } else {
+                    CoachRuntime.setStatus(PhoneSpeechSession.MESSAGE_NOTHING)
+                }
+            },
+            onFailed = { message ->
+                finishPhoneListening()
+                CoachRuntime.setListening(false, message)
+            },
+        )
+        phoneSpeech = session
+        CoachRuntime.setListening(true, "듣는 중…")
+        session.start()
+    }
+
+    private fun finishPhoneListening() {
+        phoneSpeech?.destroy()
+        phoneSpeech = null
+        releaseNexusOngoingWork()
+    }
+
+    private fun startGlassesListening() {
         if (speech != null) return
         val language = CoachRuntime.settings.language
         val session = nexusSpeechSession(object : NexusSpeechCallbacks {
@@ -366,6 +432,14 @@ class TravelCoachService : NexusPluginService() {
     }
 
     private fun stopListening() {
+        if (phoneSpeech != null) {
+            val phone = phoneSpeech
+            phoneSpeech = null
+            phone?.cancel()
+            releaseNexusOngoingWork()
+            CoachRuntime.setListening(false, "듣기를 멈췄어요")
+            return
+        }
         val session = speech ?: return
         session.stop()
         speech = null
