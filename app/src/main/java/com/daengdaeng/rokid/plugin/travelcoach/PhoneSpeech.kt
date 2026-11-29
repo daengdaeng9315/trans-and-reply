@@ -50,6 +50,8 @@ class PhoneSpeechSession(
             return
         }
         if (destroyed || active) return
+        // Soft retries and the first start share one guard: a session that was
+        // stopped or destroyed never listens again.
         if (!hasPermission(appContext)) {
             active = false
             onFailed(MESSAGE_PERMISSION)
@@ -69,14 +71,19 @@ class PhoneSpeechSession(
         }
     }
 
-    /** The wearer stopped listening: nothing is reported back. */
+    /**
+     * The wearer stopped listening: nothing is reported back. Ends this one-shot
+     * session for good, including a soft-error retry that is still waiting to
+     * start — otherwise the microphone would reopen after the wearer stopped.
+     */
     fun cancel() {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             main.post { cancel() }
             return
         }
-        if (!active) return
+        destroyed = true
         active = false
+        main.removeCallbacksAndMessages(null)
         runCatching { recognizer?.cancel() }
         destroyRecognizer()
     }
