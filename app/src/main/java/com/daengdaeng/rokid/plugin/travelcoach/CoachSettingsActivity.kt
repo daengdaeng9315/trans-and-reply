@@ -153,7 +153,7 @@ class CoachSettingsActivity : Activity() {
             addView(previewView, NexusUi.block())
 
             addView(BusTheme.gap(this@CoachSettingsActivity, 10))
-            statusView = NexusUi.statusLine(this).apply { text = "대기" }
+            statusView = NexusUi.statusLine(this@CoachSettingsActivity).apply { text = "대기" }
             addView(statusView, NexusUi.block())
 
             addView(BusTheme.gap(this@CoachSettingsActivity, 22))
