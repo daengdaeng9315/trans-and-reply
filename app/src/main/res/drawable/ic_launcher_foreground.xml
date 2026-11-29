@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Android app icon reuses the plugin glyph: drawn once in
+     nexus_glyph_travelcoach.xml, it feeds the app icon and the themed icon. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/nexus_glyph_travelcoach"
+    android:inset="20%" />

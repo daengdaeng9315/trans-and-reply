@@ -1,0 +1,216 @@
+package com.daengdaeng.rokid.plugin.travelcoach
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * The two-column HUD the wearer asked for: the other person's line translated on
+ * the left, and on the right up to three replies to say back, each with its
+ * Korean reading. Tapping a reply speaks it out of the glasses.
+ *
+ * Ink is an inert authored page compiled by the phone hub and drawn by the
+ * glasses launcher; the only interactivity is `bindtap` action ids that come back
+ * to [TravelCoachService.onNexusInkAction].
+ */
+object CoachInk {
+    const val PAGE = """
+<script type="application/json" def>
+{"data":{"st":"","tr":"","src":"","ctx":"","empty":true,"replies":[]}}
+</script>
+<page>
+  <view class="page">
+    <view class="top">
+      <text class="brand">여행 코치 · 번역 | 대답</text>
+      <text class="state" wx:if="{{ st }}">{{ st }}</text>
+    </view>
+    <view class="cols">
+      <view class="col left">
+        <text class="tag">상대방 말</text>
+        <text class="tr">{{ tr }}</text>
+        <text class="src" wx:if="{{ src }}">{{ src }}</text>
+        <text class="ctx" wx:if="{{ ctx }}">{{ ctx }}</text>
+      </view>
+      <view class="col right">
+        <text class="tag">이렇게 답하세요</text>
+        <view class="rep" wx:for="{{ replies }}" bindtap="say" data-i="{{ index }}">
+          <text class="rep-t">{{ item.t }}</text>
+          <text class="rep-p">{{ item.p }}</text>
+          <text class="rep-k">{{ item.k }}</text>
+        </view>
+        <text class="hint" wx:if="{{ empty }}">듣기를 눌러 상대방 말을 들어보세요</text>
+      </view>
+    </view>
+    <view class="bar">
+      <view class="btn" bindtap="listen">
+        <text class="btn-t">듣기</text>
+      </view>
+      <view class="btn ghost" bindtap="close">
+        <text class="btn-t">닫기</text>
+      </view>
+    </view>
+  </view>
+</page>
+<style>
+.page {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  padding: 14rpx;
+  gap: 10rpx;
+  color: var(--color-text-primary);
+}
+.top {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10rpx;
+}
+.brand {
+  color: var(--color-primary);
+  font-size: 24rpx;
+  font-weight: 700;
+  line-height: 30rpx;
+}
+.state {
+  color: var(--color-text-secondary);
+  font-size: 20rpx;
+  line-height: 26rpx;
+}
+.cols {
+  display: flex;
+  flex-direction: row;
+  gap: 10rpx;
+  flex-grow: 1;
+  min-height: 0rpx;
+}
+.col {
+  display: flex;
+  flex-direction: column;
+  gap: 8rpx;
+  flex-grow: 1;
+  flex-basis: 0%;
+  min-width: 0rpx;
+  box-sizing: border-box;
+  padding: 12rpx;
+  background-color: var(--color-background);
+  border-width: 2rpx;
+  border-style: solid;
+  border-color: var(--border-color-default);
+  border-radius: var(--radius-md, 16rpx);
+}
+.tag {
+  color: var(--color-primary);
+  font-size: 20rpx;
+  font-weight: 700;
+  line-height: 26rpx;
+  opacity: 0.85;
+}
+.tr {
+  color: var(--color-text-primary);
+  font-size: 30rpx;
+  font-weight: 700;
+  line-height: 38rpx;
+}
+.src {
+  color: var(--color-text-secondary);
+  font-size: 22rpx;
+  line-height: 30rpx;
+  opacity: 0.8;
+}
+.ctx {
+  color: var(--color-text-secondary);
+  font-size: 20rpx;
+  line-height: 28rpx;
+}
+.rep {
+  display: flex;
+  flex-direction: column;
+  gap: 3rpx;
+  padding: 9rpx 10rpx;
+  border-width: 1rpx;
+  border-style: solid;
+  border-color: var(--border-color-muted);
+  border-radius: var(--radius-sm, 12rpx);
+}
+.rep-t {
+  color: var(--color-text-primary);
+  font-size: 26rpx;
+  font-weight: 700;
+  line-height: 32rpx;
+}
+.rep-p {
+  color: var(--color-text-primary);
+  font-size: 20rpx;
+  line-height: 26rpx;
+  opacity: 0.85;
+}
+.rep-k {
+  color: var(--color-text-secondary);
+  font-size: 18rpx;
+  line-height: 24rpx;
+  opacity: 0.7;
+}
+.hint {
+  color: var(--color-text-secondary);
+  font-size: 20rpx;
+  line-height: 28rpx;
+}
+.bar {
+  display: flex;
+  flex-direction: row;
+  gap: 10rpx;
+}
+.btn {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  flex-grow: 1;
+  flex-basis: 0%;
+  padding: 12rpx;
+  border-width: 2rpx;
+  border-style: solid;
+  border-color: var(--color-primary);
+  border-radius: var(--radius-sm, 12rpx);
+}
+.btn.ghost {
+  border-color: var(--border-color-muted);
+}
+.btn-t {
+  color: var(--color-primary);
+  font-size: 24rpx;
+  font-weight: 700;
+  line-height: 30rpx;
+}
+.btn.ghost .btn-t {
+  color: var(--color-text-secondary);
+}
+</style>
+"""
+
+    fun data(state: CoachState): JSONObject {
+        val result = state.result
+        val replies = JSONArray()
+        result?.replies?.forEach { reply ->
+            replies.put(
+                JSONObject()
+                    .put("t", reply.text)
+                    .put("p", reply.pronunciation)
+                    .put("k", reply.korean),
+            )
+        }
+        return JSONObject()
+            .put("st", clip(state.status, 60))
+            .put("tr", result?.translation.orEmpty().ifBlank { "듣기를 눌러 보세요" })
+            .put("src", result?.original.orEmpty())
+            .put("ctx", result?.context.orEmpty().ifBlank { result?.tip.orEmpty() })
+            .put("empty", replies.length() == 0)
+            .put("replies", replies)
+    }
+
+    private fun clip(value: String, limit: Int): String =
+        if (value.length <= limit) value else value.take(limit - 1).trimEnd() + "…"
+}

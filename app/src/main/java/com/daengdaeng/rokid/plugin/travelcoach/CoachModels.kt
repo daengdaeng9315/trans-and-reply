@@ -1,0 +1,126 @@
+package com.daengdaeng.rokid.plugin.travelcoach
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** The language the other person speaks; the wearer always reads Korean. */
+enum class CoachLanguage(
+    val code: String,
+    val label: String,
+    val speechTag: String,
+    val promptName: String,
+    val sayWord: String,
+) {
+    JAPANESE("ja", "일본어 → 한국어", "ja-JP", "Japanese", "일본어"),
+    ENGLISH("en", "영어 → 한국어", "en-US", "English", "영어"),
+    ;
+
+    companion object {
+        fun fromCode(code: String?): CoachLanguage = entries.firstOrNull { it.code == code } ?: JAPANESE
+    }
+}
+
+/** One suggested thing the wearer can say back. */
+data class CoachReply(
+    val text: String,
+    val pronunciation: String,
+    val korean: String,
+    val kind: String = "",
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("text", text)
+        .put("pron", pronunciation)
+        .put("ko", korean)
+        .put("kind", kind)
+
+    companion object {
+        fun fromJson(json: JSONObject): CoachReply = CoachReply(
+            text = json.optString("text").trim(),
+            pronunciation = json.optString("pron").trim(),
+            korean = json.optString("ko").trim(),
+            kind = json.optString("kind").trim(),
+        )
+    }
+}
+
+/** What Gemini returned for one utterance: the translation plus replies to pick from. */
+data class CoachResult(
+    val language: CoachLanguage,
+    val original: String,
+    val translation: String,
+    val context: String,
+    val replies: List<CoachReply>,
+    val tip: String,
+    val createdAt: Long,
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("lang", language.code)
+        .put("original", original)
+        .put("translation", translation)
+        .put("context", context)
+        .put("tip", tip)
+        .put("createdAt", createdAt)
+        .put(
+            "replies",
+            JSONArray().apply {
+                replies.forEach { put(it.toJson()) }
+            },
+        )
+
+    fun toJsonString(): String = toJson().toString()
+
+    /** The whole card as plain text, used by the phone preview and the reader fallback. */
+    fun plainText(): String = buildString {
+        if (original.isNotBlank()) appendLine(original)
+        appendLine("→ " + translation.ifBlank { "-" })
+        if (context.isNotBlank()) appendLine(context)
+        replies.forEachIndexed { index, reply ->
+            appendLine("${index + 1}. ${reply.text}")
+            if (reply.pronunciation.isNotBlank()) appendLine("   발음: ${reply.pronunciation}")
+            if (reply.korean.isNotBlank()) appendLine("   뜻: ${reply.korean}")
+        }
+        if (tip.isNotBlank()) appendLine("Tip: $tip")
+    }.trim()
+
+    companion object {
+        fun fromJson(json: JSONObject): CoachResult? {
+            val translation = json.optString("translation").trim()
+            val original = json.optString("original").trim()
+            if (translation.isEmpty() && original.isEmpty()) return null
+            val replies = mutableListOf<CoachReply>()
+            val array = json.optJSONArray("replies")
+            if (array != null) {
+                for (index in 0 until minOf(array.length(), MAX_REPLIES)) {
+                    val item = array.optJSONObject(index) ?: continue
+                    val reply = CoachReply.fromJson(item)
+                    if (reply.text.isNotEmpty()) replies += reply
+                }
+            }
+            return CoachResult(
+                language = CoachLanguage.fromCode(json.optString("lang")),
+                original = original,
+                translation = translation,
+                context = json.optString("context").trim(),
+                replies = replies,
+                tip = json.optString("tip").trim(),
+                createdAt = json.optLong("createdAt", 0L),
+            )
+        }
+
+        fun fromJsonString(raw: String?): CoachResult? {
+            if (raw.isNullOrBlank()) return null
+            return runCatching { fromJson(JSONObject(raw)) }.getOrNull()
+        }
+
+        const val MAX_REPLIES = 3
+    }
+}
+
+/** Everything the glasses and the phone shape their UI from. */
+data class CoachState(
+    val result: CoachResult?,
+    val language: CoachLanguage,
+    val listening: Boolean,
+    val busy: Boolean,
+    val status: String,
+)
