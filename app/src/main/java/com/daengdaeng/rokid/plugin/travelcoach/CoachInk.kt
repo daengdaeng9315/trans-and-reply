@@ -45,7 +45,7 @@ object CoachInk {
         <text class="btn-t">듣기</text>
       </view>
       <view class="btn ghost" bindtap="close">
-        <text class="btn-t">닫기</text>
+        <text class="btn-ghost">닫기</text>
       </view>
     </view>
   </view>
@@ -176,7 +176,7 @@ object CoachInk {
   border-color: var(--color-primary);
   border-radius: var(--radius-sm, 12rpx);
 }
-.btn.ghost {
+.ghost {
   border-color: var(--border-color-muted);
 }
 .btn-t {
@@ -185,8 +185,11 @@ object CoachInk {
   font-weight: 700;
   line-height: 30rpx;
 }
-.btn.ghost .btn-t {
+.btn-ghost {
   color: var(--color-text-secondary);
+  font-size: 24rpx;
+  font-weight: 700;
+  line-height: 30rpx;
 }
 </style>
 """
