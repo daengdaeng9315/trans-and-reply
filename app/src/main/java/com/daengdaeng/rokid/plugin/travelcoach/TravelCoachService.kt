@@ -143,6 +143,7 @@ class TravelCoachService : NexusPluginService() {
         phoneSpeech?.destroy()
         phoneSpeech = null
         releaseNexusOngoingWork()
+        CoachRuntime.setListening(false, "")
         tts?.close()
         tts = null
         ink = null
@@ -336,6 +337,13 @@ class TravelCoachService : NexusPluginService() {
             return
         }
         CoachRuntime.setMicPermissionNeeded(false)
+        // If the OS refuses the microphone foreground type, the recognizer will
+        // usually fail next; say so instead of leaving the wearer with a silent
+        // "듣는 중" that never turns into a translation.
+        var foregroundRefused = false
+        promoteNexusSessionForeground(ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) {
+            foregroundRefused = true
+        }
         holdNexusOngoingWork(ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
         val language = CoachRuntime.settings.language
         val session = PhoneSpeechSession(
@@ -356,7 +364,10 @@ class TravelCoachService : NexusPluginService() {
             },
             onFailed = { message ->
                 finishPhoneListening()
-                CoachRuntime.setListening(false, message)
+                CoachRuntime.setListening(
+                    false,
+                    if (foregroundRefused) "$message · 폰 화면을 켜 둔 채로 다시 눌러 주세요" else message,
+                )
             },
         )
         phoneSpeech = session
@@ -432,17 +443,19 @@ class TravelCoachService : NexusPluginService() {
     }
 
     private fun stopListening() {
-        if (phoneSpeech != null) {
-            val phone = phoneSpeech
+        val phone = phoneSpeech
+        if (phone != null) {
             phoneSpeech = null
-            phone?.cancel()
+            phone.cancel()
             releaseNexusOngoingWork()
-            CoachRuntime.setListening(false, "듣기를 멈췄어요")
-            return
         }
-        val session = speech ?: return
-        session.stop()
-        speech = null
+        val session = speech
+        if (session != null) {
+            session.stop()
+            speech = null
+        }
+        // Clear the flag even when no session is left: a listen ended by the OS,
+        // a closed HUD or a lost link must not leave the page saying "듣는 중".
         CoachRuntime.setListening(false, "듣기를 멈췄어요")
     }
 
