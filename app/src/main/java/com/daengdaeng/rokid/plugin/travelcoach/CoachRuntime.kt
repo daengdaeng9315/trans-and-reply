@@ -31,6 +31,15 @@ object CoachRuntime {
     private var micPermissionNeeded = false
     private var phoneMicBlocked = false
 
+    /**
+     * True while [CoachSettingsActivity] is on screen (set in onResume, cleared in
+     * onPause). The phone microphone may only be opened from there, so this is the
+     * one fact that decides whether a press on the glasses can use it.
+     */
+    private var phoneUiActive = false
+    private var phoneListen: (() -> Unit)? = null
+    private var phoneStop: (() -> Unit)? = null
+
     fun init(context: Context) {
         if (ready) return
         store = CoachStore(context.applicationContext)
@@ -52,6 +61,7 @@ object CoachRuntime {
             status = status,
             micPermissionNeeded = micPermissionNeeded,
             phoneMicBlocked = phoneMicBlocked,
+            phoneScreenActive = phoneScreenActive(),
         )
     }
 
@@ -96,15 +106,67 @@ object CoachRuntime {
     }
 
     /**
-     * Remembers that the OS refused the phone microphone because the app was not
-     * on screen, so the glasses can offer the glasses mic as one press instead of
-     * repeating a listen that will be refused again.
+     * Remembers that a phone-microphone listen could not run — the coach screen is
+     * not on — so the glasses can offer the glasses mic as one press instead of
+     * repeating a listen that has nowhere to open.
      */
     fun setPhoneMicBlocked(value: Boolean) {
         ensureReady()
         if (phoneMicBlocked == value) return
         phoneMicBlocked = value
         emit()
+    }
+
+    // ---- the phone screen as the owner of the phone microphone -------------
+
+    /**
+     * Called by [CoachSettingsActivity] from onResume/onPause, with the two calls
+     * the glasses' press is handed to while the screen is up.
+     */
+    fun setPhoneUi(
+        active: Boolean,
+        onListen: (() -> Unit)? = null,
+        onStop: (() -> Unit)? = null,
+    ) {
+        ensureReady()
+        phoneUiActive = active
+        phoneListen = if (active) onListen else null
+        phoneStop = if (active) onStop else null
+        // A screen that is up can open the microphone again: the earlier refusal no
+        // longer applies, and the glasses should stop offering the way around it.
+        if (active && phoneMicBlocked) {
+            phoneMicBlocked = false
+        }
+        emit()
+    }
+
+    /** True when the press may be handed to a coach screen that is actually up. */
+    fun phoneScreenActive(): Boolean {
+        if (!ready) return false
+        return phoneUiActive && phoneListen != null
+    }
+
+    /**
+     * Hands one listen to the phone screen. False when there is no screen to run it,
+     * in which case nothing may open the microphone at all.
+     */
+    fun requestPhoneListen(): Boolean {
+        ensureReady()
+        val handler = phoneListen
+        if (!phoneUiActive || handler == null) return false
+        // The request crosses one main-loop hop, so the screen may have paused in the
+        // meantime: only the screen that asked may open the microphone.
+        main.post { if (phoneUiActive && phoneListen === handler) runCatching { handler() } }
+        return true
+    }
+
+    /** Asks the phone screen to end the listen it owns. False when it is not on screen. */
+    fun requestPhoneStop(): Boolean {
+        ensureReady()
+        val handler = phoneStop
+        if (!phoneUiActive || handler == null) return false
+        main.post { runCatching { handler() } }
+        return true
     }
 
     /** Asks Gemini for a translation and replies to [utterance]. */

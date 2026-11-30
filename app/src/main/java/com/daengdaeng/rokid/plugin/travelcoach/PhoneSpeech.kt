@@ -33,9 +33,15 @@ data class PhoneSpeechFailure(
  * on the table is the better ear. One instance listens once: [start], then
  * exactly one of [onFinal] or [onFailed] (or [cancel] from the wearer).
  *
+ * From v0.1.4 only [CoachSettingsActivity] creates one of these, with its own
+ * Activity context, while the screen is up — Android 14+ hands the microphone to
+ * no other caller. The plugin service must never construct one: a recognizer
+ * opened from a headless service is what took [TravelCoachService] down and left
+ * "The plugin cannot show this page now" on the glasses.
+ *
  * SpeechRecognizer may only be created, started and stopped from the main
  * thread, and its callbacks arrive there; every entry point re-posts itself onto
- * the main looper so the service can call it from wherever a page action lands.
+ * the main looper so the caller can call it from wherever it stands.
  */
 class PhoneSpeechSession(
     private val context: Context,
@@ -48,6 +54,13 @@ class PhoneSpeechSession(
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val appContext = context.applicationContext
+
+    /**
+     * The context the recognizer is created with. From v0.1.4 this is always an
+     * Activity's own context, because the microphone only opens for an app on screen;
+     * the application context survives only for the cheap package and permission checks.
+     */
+    private val hostContext = context
 
     private var recognizer: SpeechRecognizer? = null
     private var active = false
@@ -125,9 +138,9 @@ class PhoneSpeechSession(
     }
 
     private fun createRecognizer(): SpeechRecognizer? {
-        if (!SpeechRecognizer.isRecognitionAvailable(appContext)) return null
+        if (!SpeechRecognizer.isRecognitionAvailable(hostContext)) return null
         val created = runCatching {
-            SpeechRecognizer.createSpeechRecognizer(appContext).also { it.setRecognitionListener(listener) }
+            SpeechRecognizer.createSpeechRecognizer(hostContext).also { it.setRecognitionListener(listener) }
         }.getOrNull() ?: return null
         recognizer = created
         return created
@@ -255,7 +268,7 @@ class PhoneSpeechSession(
 
         /** Android 14+ while-in-use rule: the microphone needs the app on screen. */
         const val MESSAGE_BLOCKED =
-            "폰 화면을 켜고 다시 누르거나, 폰 설정에서 '안경 마이크'로 바꿔 주세요"
+            "폰 화면을 켜 둔 채로 다시 눌러 주세요 · 안경 마이크로 듣기로도 들을 수 있어요"
 
         private const val MESSAGE_UNAVAILABLE = "이 폰에서 음성 인식을 시작하지 못했어요"
 

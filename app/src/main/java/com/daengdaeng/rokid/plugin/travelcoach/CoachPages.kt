@@ -51,7 +51,9 @@ object CoachPages {
                 state.micSource == CoachMicSource.PHONE && state.micPermissionNeeded ->
                     "폰 설정에서 마이크 권한을 먼저 허용해 주세요"
                 state.micSource == CoachMicSource.PHONE && state.phoneMicBlocked ->
-                    "폰 화면을 켜고 다시 누르거나, 아래 '안경 마이크로 듣기'를 눌러 주세요"
+                    "폰에서 여행 코치 화면을 켜 둔 채로 다시 누르거나, 아래 '안경 마이크로 듣기'를 눌러 주세요"
+                state.micSource == CoachMicSource.PHONE && !state.phoneScreenActive ->
+                    "폰 마이크는 폰에서 여행 코치 화면을 켜 둔 채로 눌러야 열립니다"
                 else -> "${state.micSource.shortLabel}로 ${language.sayWord}를 듣습니다 · 한 번 누르고 이야기하세요"
             },
             target = PageTarget.Action(if (state.listening) ACTION_STOP else ACTION_LISTEN),
@@ -122,9 +124,9 @@ object CoachPages {
             }
             if (state.micSource == CoachMicSource.PHONE && state.phoneMicBlocked) {
                 if (isNotEmpty()) append(" · ")
-                append(PhoneSpeechSession.MESSAGE_BLOCKED)
+                append(PhoneListenPolicy.MESSAGE_SCREEN_OFF)
             }
-            if (state.status.isNotBlank()) {
+            if (state.status.isNotBlank() && !contains(state.status)) {
                 if (isNotEmpty()) append(" · ")
                 append(state.status)
             }
@@ -145,6 +147,11 @@ object CoachPages {
                 facts = listOf(
                     PageFact("lang", "언어", language.label),
                     PageFact("mic", "마이크", state.micSource.shortLabel),
+                    if (state.micSource == CoachMicSource.PHONE) {
+                        PageFact("phone", "폰 화면", if (state.phoneScreenActive) "켜짐" else "꺼짐")
+                    } else {
+                        PageFact("phone", "폰 화면", "필요 없음")
+                    },
                     PageFact("state", "상태", when {
                         state.busy -> "번역 중"
                         state.listening -> "듣는 중"

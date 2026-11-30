@@ -43,7 +43,6 @@ class TravelCoachService : NexusPluginService() {
     private var ink: NexusInkSurfaceSession? = null
     private var readerSurface: NexusSurfaceSession? = null
     private var speech: NexusSpeechSession? = null
-    private var phoneSpeech: PhoneSpeechSession? = null
     private var tts: NexusTtsSession? = null
 
     private var lastPageRequest: NexusPageRequest? = null
@@ -68,8 +67,8 @@ class TravelCoachService : NexusPluginService() {
         pendingPush = null
         speech?.stop()
         speech = null
-        phoneSpeech?.destroy()
-        phoneSpeech = null
+        // The phone microphone belongs to the settings screen, never to this service.
+        CoachRuntime.requestPhoneStop()
         tts?.close()
         tts = null
         ink = null
@@ -156,8 +155,7 @@ class TravelCoachService : NexusPluginService() {
     override fun onNexusClose() {
         speech?.stop()
         speech = null
-        phoneSpeech?.destroy()
-        phoneSpeech = null
+        CoachRuntime.requestPhoneStop()
         CoachRuntime.setListening(false, "")
         tts?.close()
         tts = null
@@ -324,81 +322,39 @@ class TravelCoachService : NexusPluginService() {
     // ---- speech in ---------------------------------------------------------
 
     private fun toggleListening() {
-        if (speech != null || phoneSpeech != null) stopListening() else startListening()
+        if (CoachRuntime.state().listening) stopListening() else startListening()
     }
 
     /**
      * "듣기" always means "hear the other person", so the phone microphone answers
      * by default; the glasses microphone stays available for the wearer's own voice.
+     *
+     * This service never creates a `SpeechRecognizer` itself. Android 14+ gives the
+     * microphone only to an app that is on screen, so the phone-mic listen is handed
+     * to [CoachSettingsActivity] through [CoachRuntime]; with that screen away nothing
+     * opens the microphone, the page says what to do, and it offers the glasses mic as
+     * one press. That is what keeps a press from taking the service down with it and
+     * leaving "The plugin cannot show this page now" on the glasses.
      */
     private fun startListening() {
-        if (speech != null || phoneSpeech != null) return
         CoachRuntime.setMicPermissionNeeded(false)
-        val settings = CoachRuntime.settings
-        when {
-            settings.micSource == CoachMicSource.GLASSES -> startGlassesListening()
-            CoachRuntime.state().phoneMicBlocked -> {
-                // The phone mic was just refused by the OS, so the glasses mic is the
-                // ear that still opens. Not silent: the status says which one hears.
-                startGlassesListening("안경 마이크로 듣는 중… · 폰 마이크가 막혀 대신 듣습니다")
-            }
-            else -> startPhoneListening()
-        }
-    }
-
-    /**
-     * The phone's own microphone, through Android's [SpeechRecognizer].
-     *
-     * The plugin service deliberately never promotes itself to a microphone
-     * foreground type. On Android 14+ the OS refuses that promotion for a service
-     * running without the app on screen; the refused promotion used to take the
-     * whole service down with it, and the Nexus page broker then answered every
-     * page request with "The plugin cannot show this page now". The microphone is
-     * therefore used only while the OS allows it — the phone screen on — and a
-     * refusal is reported on the glasses with the way out (see [PhoneSpeechSession]).
-     */
-    private fun startPhoneListening() {
-        if (!PhoneSpeechSession.hasPermission(this)) {
-            CoachRuntime.setListening(false, PhoneSpeechSession.MESSAGE_PERMISSION)
-            CoachRuntime.setMicPermissionNeeded(true)
-            return
-        }
-        CoachRuntime.setMicPermissionNeeded(false)
-        val language = CoachRuntime.settings.language
-        val session = PhoneSpeechSession(
-            context = this,
-            language = language,
-            onReady = {
-                CoachRuntime.setPhoneMicBlocked(false)
-                CoachRuntime.setListening(true, "듣는 중… 말이 끝나면 번역합니다")
-            },
-            onPartial = { text ->
-                if (text.isNotBlank()) CoachRuntime.setStatus("듣는 중… " + CoachPages.clip(text, 30))
-            },
-            onFinal = { text ->
-                finishPhoneListening()
+        when (PhoneListenPolicy.route(CoachRuntime.settings.micSource, CoachRuntime.phoneScreenActive())) {
+            PhoneListenRoute.GLASSES -> startGlassesListening()
+            PhoneListenRoute.NEEDS_SCREEN -> {
+                // No screen, so no microphone: the blocked flag carries the guidance to
+                // the page, the HUD and the phone at once.
+                CoachRuntime.setPhoneMicBlocked(true)
                 CoachRuntime.setListening(false, "")
-                if (text.isNotBlank()) {
-                    CoachRuntime.submit(text)
-                } else {
-                    CoachRuntime.setStatus(PhoneSpeechSession.MESSAGE_NOTHING)
+            }
+            PhoneListenRoute.PHONE_SCREEN -> {
+                CoachRuntime.setPhoneMicBlocked(false)
+                CoachRuntime.setStatus("폰 마이크를 여는 중…")
+                if (!CoachRuntime.requestPhoneListen()) {
+                    CoachRuntime.setPhoneMicBlocked(true)
+                    CoachRuntime.setStatus("")
                 }
-            },
-            onFailed = { failure ->
-                finishPhoneListening()
-                CoachRuntime.setMicPermissionNeeded(failure.permissionMissing)
-                CoachRuntime.setPhoneMicBlocked(failure.blockedByBackground)
-                CoachRuntime.setListening(false, failure.message)
-            },
-        )
-        phoneSpeech = session
-        CoachRuntime.setListening(true, "듣는 중…")
-        session.start()
-    }
-
-    private fun finishPhoneListening() {
-        phoneSpeech?.destroy()
-        phoneSpeech = null
+            }
+        }
     }
 
     private fun startGlassesListening(message: String = "듣는 중… 말이 끝나면 번역합니다") {
@@ -464,16 +420,13 @@ class TravelCoachService : NexusPluginService() {
     }
 
     private fun stopListening() {
-        val phone = phoneSpeech
-        if (phone != null) {
-            phoneSpeech = null
-            phone.cancel()
-        }
         val session = speech
         if (session != null) {
             session.stop()
             speech = null
         }
+        // The phone screen ends the listen it owns, if it is the one listening.
+        CoachRuntime.requestPhoneStop()
         // Clear the flag even when no session is left: a listen ended by the OS,
         // a closed HUD or a lost link must not leave the page saying "듣는 중".
         CoachRuntime.setListening(false, "듣기를 멈췄어요")

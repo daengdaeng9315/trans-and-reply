@@ -12,9 +12,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * The parts of v0.1.3 that can be checked without a phone: the page that the
- * glasses ask for, the one-press way out when the OS refuses the phone
- * microphone, and the JSON that goes over the wire.
+ * The parts of v0.1.4 that can be checked without a phone: the page that the
+ * glasses ask for, which ear a listen press may use, the one-press way out when
+ * the phone microphone has nowhere to open, and the JSON that goes over the wire.
  */
 class CoachLogicTest {
     private fun reply(text: String) = CoachReply(text = text, pronunciation = "발음", korean = "뜻")
@@ -35,6 +35,7 @@ class CoachLogicTest {
         listening: Boolean = false,
         phoneMicBlocked: Boolean = false,
         micPermissionNeeded: Boolean = false,
+        phoneScreenActive: Boolean = false,
         result: CoachResult? = null,
     ) = CoachState(
         result = result,
@@ -45,7 +46,29 @@ class CoachLogicTest {
         status = "",
         micPermissionNeeded = micPermissionNeeded,
         phoneMicBlocked = phoneMicBlocked,
+        phoneScreenActive = phoneScreenActive,
     )
+
+    // ---- where a listen press may go ---------------------------------------
+
+    @Test
+    fun `the phone mic is only used while the coach screen is up`() {
+        assertEquals(PhoneListenRoute.PHONE_SCREEN, PhoneListenPolicy.route(CoachMicSource.PHONE, phoneUiActive = true))
+        assertEquals(PhoneListenRoute.NEEDS_SCREEN, PhoneListenPolicy.route(CoachMicSource.PHONE, phoneUiActive = false))
+    }
+
+    @Test
+    fun `the glasses mic never needs the phone screen`() {
+        assertEquals(PhoneListenRoute.GLASSES, PhoneListenPolicy.route(CoachMicSource.GLASSES, phoneUiActive = true))
+        assertEquals(PhoneListenRoute.GLASSES, PhoneListenPolicy.route(CoachMicSource.GLASSES, phoneUiActive = false))
+    }
+
+    @Test
+    fun `the screen-off sentence says what to do and names the glasses mic`() {
+        val message = PhoneListenPolicy.MESSAGE_SCREEN_OFF
+        assertTrue(message.contains("폰에서 여행 코치 화면을 켜 둔"))
+        assertTrue(message.contains("안경 마이크"))
+    }
 
     // ---- settings values ---------------------------------------------------
 
@@ -86,6 +109,28 @@ class CoachLogicTest {
         assertTrue(page.actions.any { it.id == CoachPages.ACTION_LISTEN_GLASSES })
         // The page says what to do instead of leaving the wearer with a silent listen.
         assertTrue((page.body as PageBody.Summary).text.orEmpty().contains("안경 마이크"))
+        assertTrue((page.body as PageBody.Summary).text.orEmpty().contains("폰에서 여행 코치 화면을 켜 둔"))
+    }
+
+    @Test
+    fun `without the phone screen the listen row says where the microphone opens`() {
+        val page = CoachPages.page(state(phoneScreenActive = false), revision = 13) as NexusPage.Content
+        val body = page.body as PageBody.Summary
+        val listen = body.items.first { it.id == "listen" }
+        assertTrue(listen.sub.orEmpty().contains("폰에서 여행 코치 화면을 켜 둔"))
+        // Before a press the page stays short: the glasses-mic row comes with the refusal.
+        assertEquals(listOf("listen"), body.items.map { it.id })
+        assertTrue(body.facts.any { it.id == "phone" && it.value == "꺼짐" })
+    }
+
+    @Test
+    fun `with the phone screen up the listen row promises the phone mic`() {
+        val page = CoachPages.page(state(phoneScreenActive = true), revision = 14) as NexusPage.Content
+        val body = page.body as PageBody.Summary
+        val listen = body.items.first { it.id == "listen" }
+        assertTrue(listen.sub.orEmpty().contains("폰 마이크"))
+        assertFalse(listen.sub.orEmpty().contains("켜 둔 채로 눌러야"))
+        assertTrue(body.facts.any { it.id == "phone" && it.value == "켜짐" })
     }
 
     @Test

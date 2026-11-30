@@ -47,6 +47,7 @@ class CoachSettingsActivity : Activity() {
     private var micButton: Button? = null
     private var keyNote: TextView? = null
     private var micSub: TextView? = null
+    private var phoneStateView: TextView? = null
     private var micPermTitle: TextView? = null
     private var micPermSub: TextView? = null
     private var micPermButton: Button? = null
@@ -74,9 +75,29 @@ class CoachSettingsActivity : Activity() {
         CoachRuntime.addListener(stateListener)
     }
 
+    override fun onResume() {
+        super.onResume()
+        // From v0.1.4 this screen owns the phone microphone: the recognizer is only
+        // ever created here, with this Activity's context, while the screen is up.
+        // A press on the glasses is handed over through CoachRuntime.
+        CoachRuntime.setPhoneUi(
+            active = true,
+            onListen = { listenFromGlasses() },
+            onStop = { stopPhoneListening() },
+        )
+        render(CoachRuntime.state())
+    }
+
+    override fun onPause() {
+        // Leaving the screen means no one owns the microphone any more: end the listen
+        // here, before the OS takes it away, and tell the glasses the screen is away.
+        CoachRuntime.setPhoneUi(active = false)
+        stopPhoneListening()
+        super.onPause()
+    }
+
     override fun onStop() {
         CoachRuntime.removeListener(stateListener)
-        stopPhoneListening()
         super.onStop()
     }
 
@@ -125,18 +146,18 @@ class CoachSettingsActivity : Activity() {
             addView(micPermissionCard(), NexusUi.block())
 
             addView(BusTheme.gap(this@CoachSettingsActivity, 22))
-            addView(NexusUi.sectionRow(this@CoachSettingsActivity, "폰 마이크로 미리 듣기"), NexusUi.block())
+            addView(NexusUi.sectionRow(this@CoachSettingsActivity, "폰 마이크로 듣기"), NexusUi.block())
             addView(BusTheme.gap(this@CoachSettingsActivity, 8))
             addView(
                 NexusUi.cardBody(
                     this@CoachSettingsActivity,
-                    "안경에서 '듣기'를 눌렀을 때와 같은 방식으로 폰이 주위 소리를 듣습니다. " +
-                        "위 마이크 설정이 '폰 마이크'면 안경에서도 폰 마이크로 듣습니다.",
+                    "안경에서 '상대방 말 듣기'를 누르면 폰 마이크는 이 화면에서 열립니다. " +
+                        "그래서 폰 마이크를 쓸 때는 이 화면을 켜 둔 채로 안경에서 눌러 주세요.",
                 ),
                 NexusUi.block(),
             )
             addView(BusTheme.gap(this@CoachSettingsActivity, 8))
-            micButton = NexusUi.pillButton(this@CoachSettingsActivity, "폰 마이크로 미리 듣기").apply {
+            micButton = NexusUi.pillButton(this@CoachSettingsActivity, "지금 폰 마이크로 바로 듣기").apply {
                 setOnClickListener { togglePhoneListening() }
             }
             addView(micButton, NexusUi.block())
@@ -186,7 +207,7 @@ class CoachSettingsActivity : Activity() {
                     this@CoachSettingsActivity,
                     "1. Rokid Nexus → 설정 → 플러그인 접근에서 '여행 코치'를 승인 (화면·음성 인식·읽어주기·Ink)\n" +
                         "2. 안경을 세 번 탭해 런처 열기 → Applications → 여행 코치\n" +
-                        "3. 목록에서 '상대방 말 듣기'를 눌러 이야기 — 기본은 폰 마이크로 주위 소리를 듣습니다(폰을 상대방 쪽에 두면 잘 들립니다)\n" +
+                        "3. 목록에서 '상대방 말 듣기'를 눌러 이야기 — 폰 마이크일 때는 이 설정 화면을 켜 둔 채로 눌러야 폰 마이크가 열립니다(폰을 상대방 쪽에 두면 잘 들립니다)\n" +
                         "4. 추천 대답을 누르면 안경이 그 문장을 읽어 줍니다",
                 ),
                 NexusUi.block(),
@@ -196,8 +217,8 @@ class CoachSettingsActivity : Activity() {
             addView(
                 NexusUi.cardBody(
                     this@CoachSettingsActivity,
-                    "폰 마이크로 들을 때는 폰 화면을 켜 두세요. 안드로이드 14 이상은 화면꺼진 폰에서 앱 마이크를 막아서, " +
-                        "그때는 안경에 안내가 뜨고 한 번 더 누르면 안경 마이크로 듣습니다(내 목소리만 들림).",
+                    "폰 화면이 꺼져 있거나 다른 앱이 떠 있으면 폰 마이크는 열리지 않습니다(안드로이드 14 이상). " +
+                        "그때 안경에는 \"폰에서 여행 코치 화면을 켜 둔 채로 눌러 주세요\"가 뜨고, '안경 마이크로 듣기' 버튼으로 내 목소리만 들을 수도 있습니다.",
                 ),
                 NexusUi.block(),
             )
@@ -219,7 +240,7 @@ class CoachSettingsActivity : Activity() {
                     this@CoachSettingsActivity,
                     NexusPluginIcons.drawableFor("globe"),
                     "여행 코치",
-                    "로키드 안경 번역 · 대답 추천 · v0.1.3",
+                    "로키드 안경 번역 · 대답 추천 · v0.1.4",
                 ),
                 NexusUi.block(),
             )
@@ -396,6 +417,10 @@ class CoachSettingsActivity : Activity() {
         row.addView(optionGap())
         row.addView(micOptionGlasses, optionParams())
         addView(row, NexusUi.block())
+        addView(BusTheme.gap(this@CoachSettingsActivity, 10))
+        // The one line that says which microphone is live right now: the phone screen
+        // is where the phone mic opens, so it says so in words instead of a toggle.
+        phoneStateView = NexusUi.statusLine(this@CoachSettingsActivity).also { addView(it) }
     }
 
     private fun pickMicSource(source: CoachMicSource) {
@@ -464,10 +489,18 @@ class CoachSettingsActivity : Activity() {
         micPermSub?.text = when {
             !micGranted -> "폰 마이크로 들으려면 마이크 권한이 필요합니다 — 아래 버튼으로 바로 열 수 있어요"
             state.phoneMicBlocked -> "권한은 있지만 폰 화면이 꺼져 있으면 폰 마이크가 열리지 않습니다 · 이 화면을 켜 둔 채로 테스트해 보세요"
-            else -> "이 화면에서 '폰 마이크로 미리 듣기'를 눌러 바로 테스트해 보세요"
+            else -> "이 화면에서 '지금 폰 마이크로 바로 듣기'를 눌러 바로 테스트해 보세요"
         }
         micPermButton?.text = if (micGranted) "앱 설정 열기" else "마이크 권한 허용"
-        micButton?.text = if (phoneListening) "듣기 중지" else "폰 마이크로 미리 듣기"
+        micButton?.text = if (phoneListening) "듣기 중지" else "지금 폰 마이크로 바로 듣기"
+        phoneStateView?.text = when {
+            state.micSource != CoachMicSource.PHONE ->
+                "안경 마이크로 듣도록 설정되어 있어요 · 이 화면을 켜 둘 필요 없이 안경에서 바로 듣습니다"
+            phoneListening -> "듣는 중… 상대방 말이 끝나면 자동으로 번역합니다"
+            state.busy -> "번역 중…"
+            !micGranted -> "폰 마이크 대기 중 · 아래 '마이크 권한 허용'을 먼저 눌러 주세요"
+            else -> "폰 마이크 대기 중 (이 화면을 켜 둔 채 안경에서 듣기를 누르세요)"
+        }
         statusView?.text = buildString {
             append(
                 when {
@@ -522,25 +555,55 @@ class CoachSettingsActivity : Activity() {
             openMicPermission()
             return
         }
-        startPhoneListening()
+        startPhoneListening(fromGlasses = false)
     }
 
-    private fun startPhoneListening() {
+    /** The glasses' "듣기" press, handed here through [CoachRuntime]. */
+    private fun listenFromGlasses() {
+        if (phoneSpeech != null) {
+            report("이미 폰 마이크로 듣고 있어요")
+            return
+        }
+        if (!PhoneSpeechSession.hasPermission(this)) {
+            // The wearer is looking at the glasses, so no permission dialog pops up on
+            // the phone by itself: the page says what to press, this screen leads with it.
+            CoachRuntime.setMicPermissionNeeded(true)
+            CoachRuntime.setListening(false, PhoneSpeechSession.MESSAGE_PERMISSION)
+            report("안경에서 듣기를 눌렀어요 · " + PhoneSpeechSession.MESSAGE_PERMISSION)
+            render(CoachRuntime.state())
+            return
+        }
+        startPhoneListening(fromGlasses = true)
+    }
+
+    private fun startPhoneListening(fromGlasses: Boolean) {
         CoachRuntime.setMicPermissionNeeded(false)
+        CoachRuntime.setPhoneMicBlocked(false)
         val session = PhoneSpeechSession(
             context = this,
             language = store.language,
             onReady = {
                 phoneListening = true
                 CoachRuntime.setPhoneMicBlocked(false)
-                report("듣는 중…")
+                CoachRuntime.setListening(true, "듣는 중… 말이 끝나면 번역합니다")
+                report(if (fromGlasses) "안경에서 시작 · 듣는 중…" else "듣는 중…")
             },
-            onPartial = { text -> report("듣는 중… $text") },
+            onPartial = { text ->
+                if (text.isNotBlank()) {
+                    CoachRuntime.setStatus("듣는 중… " + CoachPages.clip(text, 30))
+                    report("듣는 중… $text")
+                }
+            },
             onFinal = { text ->
                 phoneSpeech = null
                 phoneListening = false
-                testField?.setText(text)
-                CoachRuntime.submit(text)
+                if (text.isNotBlank()) {
+                    testField?.setText(text)
+                    CoachRuntime.setListening(false, "")
+                    CoachRuntime.submit(text)
+                } else {
+                    CoachRuntime.setListening(false, PhoneSpeechSession.MESSAGE_NOTHING)
+                }
                 render(CoachRuntime.state())
             },
             onFailed = { failure ->
@@ -548,22 +611,31 @@ class CoachSettingsActivity : Activity() {
                 phoneListening = false
                 CoachRuntime.setMicPermissionNeeded(failure.permissionMissing)
                 CoachRuntime.setPhoneMicBlocked(failure.blockedByBackground)
-                report(failure.message + if (failure.blockedByBackground) " (이 화면을 켜 둔 채로 다시 누르면 바로 됩니다)" else "")
+                CoachRuntime.setListening(false, failure.message)
+                report(failure.message)
                 render(CoachRuntime.state())
             },
             onEndOfSpeech = { report("알아듣는 중…") },
         )
         phoneSpeech = session
         phoneListening = true
+        report(if (fromGlasses) "안경에서 시작 · 폰 마이크를 엽니다" else "폰 마이크를 엽니다")
         render(CoachRuntime.state())
         session.start()
     }
 
+    /**
+     * Ends the listen this screen owns, wherever the stop came from (the phone
+     * button, the glasses, or this screen going away). Nothing is reported when no
+     * listen was running.
+     */
     private fun stopPhoneListening() {
-        val session = phoneSpeech
+        val session = phoneSpeech ?: return
         phoneSpeech = null
         phoneListening = false
-        session?.cancel()
+        session.cancel()
+        CoachRuntime.setListening(false, "듣기를 멈췄어요")
+        report("듣기를 멈췄어요")
         render(CoachRuntime.state())
     }
 
