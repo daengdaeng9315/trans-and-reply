@@ -5,8 +5,9 @@ import org.json.JSONObject
 
 /**
  * The two-column HUD the wearer asked for: the other person's line translated on
- * the left, and on the right up to three replies to say back, each with its
- * Korean reading. Tapping a reply speaks it out of the glasses.
+ * the left, and on the right up to three replies to say back. Each reply card is
+ * two lines since v0.1.9: the Korean meaning with its reading on top in the big
+ * bold line, the sentence itself smaller underneath.
  *
  * Ink is an inert authored page compiled by the phone hub and drawn by the
  * glasses launcher; the only interactivity is `bindtap` action ids that come back
@@ -33,9 +34,8 @@ object CoachInk {
       <view class="col right">
         <text class="tag">이렇게 답하세요</text>
         <view class="rep" wx:for="{{ replies }}" bindtap="say" data-i="{{ index }}">
-          <text class="rep-t">{{ item.t }}</text>
-          <text class="rep-p">{{ item.p }}</text>
-          <text class="rep-k">{{ item.k }}</text>
+          <text class="rep-main">{{ item.main }}</text>
+          <text class="rep-sub">{{ item.sub }}</text>
         </view>
         <text class="hint" wx:if="{{ empty }}">듣기를 눌러 상대방 말을 들어보세요</text>
       </view>
@@ -133,23 +133,17 @@ object CoachInk {
   border-color: var(--border-color-default);
   border-radius: var(--radius-sm, 12rpx);
 }
-.rep-t {
+.rep-main {
+  color: var(--color-text-primary);
+  font-size: 28rpx;
+  font-weight: 700;
+  line-height: 36rpx;
+}
+.rep-sub {
   color: var(--color-primary);
-  font-size: 28rpx;
-  font-weight: 700;
-  line-height: 36rpx;
-}
-.rep-p {
-  color: var(--color-text-primary);
-  font-size: 28rpx;
-  font-weight: 700;
-  line-height: 36rpx;
-}
-.rep-k {
-  color: var(--color-text-primary);
-  font-size: 22rpx;
-  font-weight: 700;
-  line-height: 30rpx;
+  font-size: 20rpx;
+  font-weight: 400;
+  line-height: 26rpx;
 }
 .hint {
   color: var(--color-text-primary);
@@ -196,14 +190,19 @@ object CoachInk {
         val result = state.result
         val replies = JSONArray()
         result?.replies?.forEach { reply ->
+            val korean = reply.korean.trim()
             val pronunciation = reply.pronunciation.trim()
+            // Same order as the launcher row: meaning first, reading in parentheses.
+            val main = when {
+                korean.isEmpty() && pronunciation.isEmpty() -> reply.text.trim()
+                korean.isEmpty() -> pronunciation
+                pronunciation.isEmpty() -> korean
+                else -> "$korean ($pronunciation)"
+            }
             replies.put(
                 JSONObject()
-                    .put("t", reply.text)
-                    // Brackets are the only marker that stays readable when the
-                    // glasses draw both lines in the same size and brightness.
-                    .put("p", if (pronunciation.isEmpty()) "" else "[$pronunciation]")
-                    .put("k", reply.korean),
+                    .put("main", main)
+                    .put("sub", reply.text.trim()),
             )
         }
         // Once the phone mic cannot open, the button names the ear that still opens:

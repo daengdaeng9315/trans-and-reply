@@ -186,36 +186,48 @@ class CoachLogicTest {
     }
 
     @Test
-    fun `a result adds one row per reply, pronunciation and meaning included`() {
+    fun `a result adds one row per reply, meaning and reading on top, sentence below`() {
         val page = CoachPages.page(state(result = result()), revision = 11) as NexusPage.Content
         val rows = (page.body as PageBody.Summary).items
         assertEquals(listOf("listen", "r0", "r1", "r2", "hud"), rows.map { it.id })
-        // v0.1.8: the reading rides in the big bold label with the sentence,
-        // tagged so the two scripts stay apart; the meaning alone stays in sub.
-        assertEquals("はい  [발음: 발음]", rows[1].label)
-        assertEquals("뜻: 뜻", rows[1].sub)
-        assertFalse(rows[1].sub.orEmpty().contains("발음"))
+        // v0.1.9: the big bold label carries the Korean meaning and its reading;
+        // the small line carries only the sentence in the other language.
+        assertEquals("뜻 (발음)", rows[1].label)
+        assertEquals("はい", rows[1].sub)
         assertEquals("이거 얼마예요?", (page.body as PageBody.Summary).primary)
         assertEquals("これ、いくらですか？", (page.body as PageBody.Summary).secondary)
     }
 
     @Test
-    fun `a reply label keeps the sentence alone when there is no reading`() {
-        val bare = CoachReply(text = "はい", pronunciation = " ", korean = "네")
-        assertEquals("はい", CoachPages.replyLabel(bare))
-        assertEquals("뜻: 네", CoachPages.replyLine(bare))
+    fun `a reply label drops an empty half instead of empty brackets`() {
+        val noReading = CoachReply(text = "はい", pronunciation = " ", korean = "네")
+        assertEquals("네", CoachPages.replyLabel(noReading))
+        val noMeaning = CoachReply(text = "はい", pronunciation = "하이", korean = "")
+        assertEquals("하이", CoachPages.replyLabel(noMeaning))
+        val neither = CoachReply(text = "はい", pronunciation = "", korean = " ")
+        assertEquals("はい", CoachPages.replyLabel(neither))
     }
 
     @Test
-    fun `a reply sub says how to use the row when the meaning is missing`() {
-        val bare = CoachReply(text = "はい", pronunciation = "하이", korean = "")
-        assertEquals("눌러서 말하기", CoachPages.replyLine(bare))
-        assertTrue(CoachPages.replyLabel(bare).contains("[발음: 하이]"))
+    fun `a reply sub is the sentence alone, or nothing when it is missing`() {
+        assertEquals("はい", CoachPages.replyLine(reply("はい")))
+        assertNull(CoachPages.replyLine(CoachReply(text = " ", pronunciation = "하이", korean = "네")))
+    }
+
+    @Test
+    fun `a reply row leaves sub empty rather than inventing a hint`() {
+        val page = CoachPages.page(
+            state(result = result(listOf(CoachReply(text = "", pronunciation = "하이", korean = "네")))),
+            revision = 12,
+        ) as NexusPage.Content
+        val rows = (page.body as PageBody.Summary).items
+        assertEquals("네 (하이)", rows[1].label)
+        assertNull(rows[1].sub)
     }
 
     @Test
     fun `the reply label is clipped like every other row`() {
-        val long = CoachReply(text = "あ".repeat(100), pronunciation = "가".repeat(100), korean = "뜻")
+        val long = CoachReply(text = "あ".repeat(100), pronunciation = "가".repeat(100), korean = "뜻".repeat(60))
         val label = CoachPages.clip(CoachPages.replyLabel(long), 120)
         assertEquals(120, label.length)
         assertTrue(label.endsWith("…"))
@@ -267,32 +279,46 @@ class CoachLogicTest {
     }
 
     @Test
-    fun `hud brackets the reading so it reads apart from the sentence`() {
+    fun `hud puts the meaning and reading on top and the sentence underneath`() {
         val first = CoachInk.data(state(result = result())).getJSONArray("replies").getJSONObject(0)
-        assertEquals("はい", first.getString("t"))
-        assertEquals("[발음]", first.getString("p"))
-        assertEquals("뜻", first.getString("k"))
+        assertEquals("뜻 (발음)", first.getString("main"))
+        assertEquals("はい", first.getString("sub"))
+        assertFalse(first.has("t"))
     }
 
     @Test
-    fun `hud leaves the reading line empty rather than showing bare brackets`() {
-        val bare = CoachReply(text = "はい", pronunciation = "", korean = "네")
-        val data = CoachInk.data(state(result = result(listOf(bare))))
-        assertEquals("", data.getJSONArray("replies").getJSONObject(0).getString("p"))
+    fun `hud shows whichever half of the reading exists without empty brackets`() {
+        val noReading = CoachReply(text = "はい", pronunciation = "", korean = "네")
+        var reply = CoachInk.data(state(result = result(listOf(noReading)))).getJSONArray("replies").getJSONObject(0)
+        assertEquals("네", reply.getString("main"))
+        val noMeaning = CoachReply(text = "はい", pronunciation = "하이", korean = "")
+        reply = CoachInk.data(state(result = result(listOf(noMeaning)))).getJSONArray("replies").getJSONObject(0)
+        assertEquals("하이", reply.getString("main"))
+        assertEquals("はい", reply.getString("sub"))
     }
 
     @Test
-    fun `the hud page draws the reading at the sentence's size and borders every reply`() {
+    fun `the hud page draws the meaning big and the sentence small`() {
         val page = CoachInk.PAGE
         val block = { selector: String ->
             page.substringAfter("$selector {").substringBefore("}")
         }
-        val sentence = block(".rep-t")
-        val reading = block(".rep-p")
-        listOf("font-size: 28rpx;", "font-weight: 700;", "line-height: 36rpx;").forEach { rule ->
-            assertTrue("`.rep-t` lost `$rule`", sentence.contains(rule))
-            assertTrue("`.rep-p` lost `$rule`", reading.contains(rule))
-        }
+        assertTrue(page.contains("class=\"rep-main\">{{ item.main }}"))
+        assertTrue(page.contains("class=\"rep-sub\">{{ item.sub }}"))
+        val main = block(".rep-main")
+        val sub = block(".rep-sub")
+        listOf(
+            "font-size: 28rpx;",
+            "font-weight: 700;",
+            "line-height: 36rpx;",
+            "color: var(--color-text-primary);",
+        ).forEach { rule -> assertTrue("`.rep-main` lost `$rule`", main.contains(rule)) }
+        listOf(
+            "font-size: 20rpx;",
+            "font-weight: 400;",
+            "line-height: 26rpx;",
+            "color: var(--color-primary);",
+        ).forEach { rule -> assertTrue("`.rep-sub` lost `$rule`", sub.contains(rule)) }
         val card = block(".rep")
         assertTrue(card.contains("border-width: 2rpx;"))
         assertTrue(card.contains("border-color: var(--border-color-default);"))

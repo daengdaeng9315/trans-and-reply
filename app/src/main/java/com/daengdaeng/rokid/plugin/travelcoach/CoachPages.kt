@@ -14,11 +14,10 @@ import com.anezium.rokidbus.shared.PageTarget
  *
  * Left/right columns only exist in the authored Ink HUD; a launcher page is a
  * single column by contract, so the page keeps the same order — translation,
- * then replies. Only [PageRow.label] is drawn large and bold, so v0.1.8 puts the
- * sentence *and* its Korean reading into the label (`はい  [발음: 하이]`) — the
- * reading was too small to use on the glasses — and keeps the meaning alone in
- * the lighter `sub` line (`뜻: 네`). The bracketed "발음:" tag separates the two
- * languages even on the glasses' single-colour display.
+ * then replies. Only [PageRow.label] is drawn large and bold, so v0.1.9 puts the
+ * meaning first with its Korean reading beside it (`네, 부탁합니다 (하이, 오네가이시마스)`)
+ * and keeps only the sentence in the lighter `sub` line. The wearer reads what to
+ * say in Korean at a glance and still sees the Japanese to show or fall back to.
  */
 object CoachPages {
     const val MAIN = "travelcoach:main"
@@ -79,7 +78,7 @@ object CoachPages {
                 rows += PageRow(
                     id = "r$index",
                     label = clip(replyLabel(reply), 120),
-                    sub = clip(replyLine(reply), 240),
+                    sub = replyLine(reply)?.let { clip(it, 240) },
                     target = PageTarget.Action(sayAction(index)),
                 )
             }
@@ -180,20 +179,25 @@ object CoachPages {
     }
 
     /**
-     * The big, bold line of a reply row: the sentence in the other language and,
-     * right after it, the Korean reading tagged with "발음:". The tag is what tells
-     * the two scripts apart on the glasses' mono display, where both are drawn at
-     * the same size and weight.
+     * The big, bold line of a reply row: what to say in Korean, with its Korean
+     * reading of the sentence in parentheses — `네, 부탁합니다 (하이, 오네가이시마스)`.
+     * Whichever half is present is shown alone, and a reply with no meaning at all
+     * falls back to the sentence so the row is never blank.
      */
     fun replyLabel(reply: CoachReply): String {
-        val text = reply.text.trim()
+        val korean = reply.korean.trim()
         val pronunciation = reply.pronunciation.trim()
-        return if (pronunciation.isEmpty()) text else "$text  [발음: $pronunciation]"
+        return when {
+            korean.isEmpty() && pronunciation.isEmpty() -> reply.text.trim()
+            korean.isEmpty() -> pronunciation
+            pronunciation.isEmpty() -> korean
+            else -> "$korean ($pronunciation)"
+        }
     }
 
-    /** The small line under a reply row: only what the sentence means. */
-    fun replyLine(reply: CoachReply): String =
-        reply.korean.trim().takeIf { it.isNotEmpty() }?.let { "뜻: $it" } ?: "눌러서 말하기"
+    /** The small line under a reply row: the sentence in the other language. */
+    fun replyLine(reply: CoachReply): String? =
+        reply.text.trim().takeIf { it.isNotEmpty() }
 
     fun clip(value: String, limit: Int): String =
         if (value.length <= limit) value else value.take(limit - 1).trimEnd() + "…"
