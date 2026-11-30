@@ -40,6 +40,15 @@ object CoachRuntime {
     private var phoneListen: (() -> Unit)? = null
     private var phoneStop: (() -> Unit)? = null
 
+    /**
+     * The pocket listener ([PocketMicService]) while it runs: it owns the phone
+     * microphone with the screen off, so a press on the glasses is handed to it
+     * exactly the way a press is handed to the settings screen above.
+     */
+    private var pocketActive = false
+    private var pocketListen: (() -> Unit)? = null
+    private var pocketStop: (() -> Unit)? = null
+
     fun init(context: Context) {
         if (ready) return
         store = CoachStore(context.applicationContext)
@@ -62,6 +71,7 @@ object CoachRuntime {
             micPermissionNeeded = micPermissionNeeded,
             phoneMicBlocked = phoneMicBlocked,
             phoneScreenActive = phoneScreenActive(),
+            pocketActive = pocketServiceActive(),
         )
     }
 
@@ -169,6 +179,55 @@ object CoachRuntime {
         return true
     }
 
+    // ---- the pocket listener as the second owner of the phone microphone ----
+
+    /**
+     * Called by [PocketMicService] when it starts and stops, with the two calls a
+     * press on the glasses is handed to. While this is set the phone microphone
+     * needs no screen at all: the wearer can put the phone in a pocket, screen off,
+     * and still press "듣기" on the glasses.
+     */
+    fun setPocketService(
+        active: Boolean,
+        onListen: (() -> Unit)? = null,
+        onStop: (() -> Unit)? = null,
+    ) {
+        ensureReady()
+        pocketActive = active
+        pocketListen = if (active) onListen else null
+        pocketStop = if (active) onStop else null
+        if (active) {
+            // The screen no longer has to be the one holding the microphone.
+            phoneMicBlocked = false
+            micPermissionNeeded = false
+        }
+        emit()
+    }
+
+    /** True while the pocket listener is running, whatever the screen is doing. */
+    fun pocketServiceActive(): Boolean {
+        if (!ready) return false
+        return pocketActive && pocketListen != null
+    }
+
+    /** Hands one listen to the pocket listener. False when it is not running. */
+    fun requestPocketListen(): Boolean {
+        ensureReady()
+        val handler = pocketListen
+        if (!pocketActive || handler == null) return false
+        main.post { if (pocketActive && pocketListen === handler) runCatching { handler() } }
+        return true
+    }
+
+    /** Asks the pocket listener to end the recording it owns. */
+    fun requestPocketStop(): Boolean {
+        ensureReady()
+        val handler = pocketStop
+        if (!pocketActive || handler == null) return false
+        main.post { runCatching { handler() } }
+        return true
+    }
+
     /** Asks Gemini for a translation and replies to [utterance]. */
     fun submit(utterance: String) {
         ensureReady()
@@ -177,35 +236,79 @@ object CoachRuntime {
             setStatus("들은 말이 비어 있어요")
             return
         }
-        if (busy) {
-            setStatus("아직 계산 중이에요")
-            return
-        }
+        if (!canAsk()) return
         val key = store.apiKey
-        if (key.isBlank()) {
-            setStatus("폰 설정에서 Gemini API 키를 먼저 저장해 주세요")
-            return
-        }
         val language = store.language
         val model = store.model
         val hint = store.hint
-        busy = true
-        status = "번역 중…"
-        emit()
+        beginTranslation()
         worker.execute {
             val outcome = GeminiClient.translate(key, model, language, spoken, hint)
-            main.post {
-                busy = false
-                val fresh = outcome.result
-                if (fresh != null) {
-                    result = fresh
-                    store.lastResult = fresh
-                    status = ""
-                } else {
-                    status = outcome.error ?: "번역하지 못했어요"
-                }
-                emit()
+            finishTranslation(outcome)
+        }
+    }
+
+    /**
+     * Asks Gemini for a translation and replies to the recording [wavBytes] — the
+     * phone microphone's own WAV from [PhoneAudioRecorder], with no recogniser in
+     * between. Everything the wearer sees ("번역 중…", the result, an error) is the
+     * same as [submit], on the glasses page, the HUD and the phone at once.
+     */
+    fun submitAudio(wavBytes: ByteArray) {
+        ensureReady()
+        if (wavBytes.size <= WavUtil.HEADER_BYTES) {
+            setListening(false, PhoneAudioRecorder.MESSAGE_NOTHING)
+            return
+        }
+        if (!canAsk()) return
+        val key = store.apiKey
+        val language = store.language
+        val model = store.model
+        val hint = store.hint
+        beginTranslation()
+        worker.execute {
+            val outcome = GeminiClient.translateAudio(key, model, language, wavBytes, hint)
+            finishTranslation(outcome)
+        }
+    }
+
+    /** A listen that ended without a sentence says so wherever the wearer is looking. */
+    fun nothingHeard(message: String = PhoneAudioRecorder.MESSAGE_NOTHING) {
+        ensureReady()
+        setListening(false, message)
+    }
+
+    private fun canAsk(): Boolean {
+        if (busy) {
+            setStatus("아직 계산 중이에요")
+            return false
+        }
+        if (store.apiKey.isBlank()) {
+            setStatus("폰 설정에서 Gemini API 키를 먼저 저장해 주세요")
+            return false
+        }
+        return true
+    }
+
+    private fun beginTranslation() {
+        busy = true
+        listening = false
+        status = "번역 중…"
+        emit()
+    }
+
+    private fun finishTranslation(outcome: GeminiClient.Outcome) {
+        main.post {
+            busy = false
+            val fresh = outcome.result
+            if (fresh != null) {
+                result = fresh
+                store.lastResult = fresh
+                status = ""
+            } else {
+                status = outcome.error ?: "번역하지 못했어요"
             }
+            emit()
         }
     }
 

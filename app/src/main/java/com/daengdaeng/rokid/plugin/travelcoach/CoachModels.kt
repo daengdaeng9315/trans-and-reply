@@ -168,4 +168,10 @@ data class CoachState(
      * can actually open the phone microphone.
      */
     val phoneScreenActive: Boolean = false,
+    /**
+     * True while the pocket listener ([PocketMicService]) is running: the phone
+     * microphone is open to a press on the glasses even with the screen off in a
+     * pocket.
+     */
+    val pocketActive: Boolean = false,
 )

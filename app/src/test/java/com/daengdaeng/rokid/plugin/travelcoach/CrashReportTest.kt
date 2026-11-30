@@ -54,14 +54,17 @@ class CrashReportTest {
     }
 
     @Test
-    fun `the failure that offers the phone speech screen says what happened`() {
-        val failure = PhoneSpeechFailure(PhoneSpeechSession.MESSAGE_FAILED, useSystemUi = true, detail = "createSpeechRecognizer(activity) · IllegalStateException")
-        assertTrue(failure.useSystemUi)
-        assertTrue(failure.message.contains("음성 인식"))
-        assertTrue(failure.detail.contains("createSpeechRecognizer"))
-        // A background block is not a reason to leave the app: it has its own sentence.
-        val blocked = PhoneSpeechFailure(PhoneSpeechSession.MESSAGE_BLOCKED, blockedByBackground = true)
-        assertFalse(blocked.useSystemUi)
-        assertEquals(false, blocked.permissionMissing)
+    fun `a failed phone recording says what happened and why`() {
+        val failure = PhoneAudioFailure(
+            PhoneAudioRecorder.MESSAGE_START,
+            detail = "runLoop · IllegalStateException: startRecording @ PhoneAudioRecorder.kt:141",
+        )
+        assertTrue(failure.message.contains("마이크"))
+        assertTrue(failure.detail.contains("PhoneAudioRecorder"))
+        assertFalse(failure.permissionMissing)
+        // A missing grant is the one case the settings screen leads with.
+        val denied = PhoneAudioFailure(PhoneAudioRecorder.MESSAGE_PERMISSION, permissionMissing = true)
+        assertTrue(denied.permissionMissing)
+        assertTrue(denied.message.contains("마이크 권한"))
     }
 }

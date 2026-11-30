@@ -66,7 +66,7 @@ object CrashReport {
  * The previous handler is kept and called, so the platform still records and
  * reports the crash; all this adds is one line in [CoachStore] that the settings
  * screen shows on its next run. Nothing is swallowed: an exception this plugin
- * can catch is caught at its source (see [PhoneSpeechSession] and
+ * can catch is caught at its source (see [PhoneAudioRecorder] and
  * [CoachSettingsActivity]); this is only for what nothing caught.
  */
 object CrashGuard {

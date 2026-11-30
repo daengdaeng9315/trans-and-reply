@@ -3,21 +3,25 @@
 
     <!-- Gemini API calls go out from the phone over its own network stack. -->
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- "듣기" listens with the phone's own SpeechRecognizer: the glasses mic only
-         hears the wearer, the phone hears the room. This is a platform permission
-         of the plugin's own microphone use, not the Nexus `microphone` capability
-         (glasses audio arrives over the hub). -->
+    <!-- "듣기" records with the phone's own microphone. From v0.1.6 that is a plain
+         AudioRecord (16 kHz mono WAV) sent to Gemini — not Android's speech service,
+         which stayed on "듣는 중…" on the wearer's Samsung phone. This is a platform
+         permission of the plugin's own microphone use, not the Nexus `microphone`
+         capability (glasses audio arrives over the hub). -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <!-- Deliberately no FOREGROUND_SERVICE_MICROPHONE. The plugin never promotes
-         itself to a microphone foreground service: Android 14+ refuses that for a
-         service whose app is not on screen, and the refused promotion could take
-         the plugin service (and with it the glasses page) down. The phone mic is
-         used only while the OS allows it, with the screen on. -->
+    <!-- The pocket listener (PocketMicService) is the one place the plugin uses the
+         microphone with the screen off, and Android 14+ allows that only through a
+         `microphone` foreground service started while the app was visible. The plugin
+         service (TravelCoachService) keeps `specialUse` and never records. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
-    <!-- Deliberately no POST_NOTIFICATIONS: plugin foreground services stay invisible;
-         the Rokid Nexus hub notification is the single user-facing one. -->
+    <!-- The pocket listener says so in the notification shade (Android 13+ asks the
+         wearer once, from the settings screen, when they turn pocket mode on).
+         The plugin's own service still stays invisible; the Nexus hub notification
+         is the single user-facing one outside pocket mode. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <queries>
         <intent>
@@ -44,6 +48,15 @@
             android:name=".CoachSettingsActivity"
             android:exported="true"
             android:windowSoftInputMode="adjustResize" />
+
+        <!-- 주머니 대기: a microphone foreground service started only by the wearer's
+             press on the settings screen, so the glasses can listen with the phone
+             screen off in a pocket. Kept apart from TravelCoachService on purpose:
+             the plugin service must never hold the microphone itself. -->
+        <service
+            android:name=".PocketMicService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
 
         <service
             android:name=".TravelCoachService"

@@ -1,0 +1,260 @@
+package com.daengdaeng.rokid.plugin.travelcoach
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
+
+/**
+ * Why one listen ended without a sentence. [detail] is the exact cause
+ * (`where · ExceptionName: message @ File.kt:line`) so the settings screen can show
+ * what actually broke, and [permissionMissing] says the missing grant is the thing
+ * to fix first.
+ */
+data class PhoneAudioFailure(
+    val message: String,
+    val permissionMissing: Boolean = false,
+    val detail: String = "",
+)
+
+/**
+ * The phone's own microphone, recorded as plain PCM with Android's standard
+ * [AudioRecord] — no `SpeechRecognizer`, no vendor recognition service.
+ *
+ * v0.1.5 bounded Android's [android.speech.SpeechRecognizer] from every side and it
+ * still stayed on "듣는 중…" on the wearer's Samsung phone without ever delivering a
+ * result or an error. This recorder does the one thing that cannot get stuck: it
+ * reads samples, watches the level, and hands the whole sentence to Gemini as a WAV
+ * ([GeminiClient.translateAudio]) — the translation is Gemini's job, not the
+ * recogniser's.
+ *
+ * The listen ends on its own ([ListenGate]): 6 s of nothing before speech says so,
+ * 1.1 s of quiet after speech closes the sentence, 12 s caps it. The wearer can end
+ * it sooner from the glasses ([finishNow]), which sends whatever was recorded once
+ * it is at least 0.4 s long, or drops a shorter press.
+ *
+ * Recording runs on its own daemon thread; every callback is posted to the main
+ * looper, and no entry point — [start], [finishNow], [cancel], the read loop, the
+ * callback itself — may throw into the caller. A `Throwable` anywhere becomes one
+ * [onFailed].
+ */
+class PhoneAudioRecorder(
+    private val onStarted: () -> Unit = {},
+    private val onRecorded: (ByteArray) -> Unit,
+    private val onNothing: (String) -> Unit,
+    private val onFailed: (PhoneAudioFailure) -> Unit,
+) {
+    private val main = Handler(Looper.getMainLooper())
+    private val pcm = PcmBuffer()
+    private val gate = ListenGate()
+
+    private val lock = Any()
+    private var thread: Thread? = null
+    private var record: AudioRecord? = null
+
+    @Volatile
+    private var stopping = false
+
+    /** Set by [finishNow]: the loop hands over what it has instead of dropping it. */
+    @Volatile
+    private var deliverOnStop = false
+
+    @Volatile
+    private var finished = false
+
+    /** True from [start] until the listen ends one way or another. */
+    val recording: Boolean
+        get() = thread != null && !finished
+
+    /** How much audio is in hand right now, in milliseconds. */
+    val recordedMs: Int
+        get() = WavUtil.durationMs(pcm.size)
+
+    /** Opens the microphone and starts listening. A second call while recording is ignored. */
+    fun start() {
+        synchronized(lock) {
+            if (thread != null) return
+            stopping = false
+            deliverOnStop = false
+            finished = false
+            pcm.reset()
+            val worker = Thread({ runLoop() }, "travelcoach-audio").apply { isDaemon = true }
+            thread = worker
+            worker.start()
+        }
+    }
+
+    /**
+     * The wearer pressed "멈추기": send what has been recorded if it is at least
+     * 0.4 s long, otherwise treat the press as a mis-tap and drop it.
+     */
+    fun finishNow() {
+        if (finished) return
+        if (recordedMs < MIN_SEND_MS) {
+            cancel()
+            return
+        }
+        deliverOnStop = true
+        stopping = true
+    }
+
+    /** Ends the listen and reports nothing. Safe to call twice, and before [start]. */
+    fun cancel() {
+        stopping = true
+        deliverOnStop = false
+        markFinished()
+        releaseRecord()
+    }
+
+    // ---- the recording thread ---------------------------------------------
+
+    private fun runLoop() {
+        var local: AudioRecord? = null
+        try {
+            val minBuffer = AudioRecord.getMinBufferSize(SAMPLE_RATE, CHANNEL_IN_MONO, ENCODING_PCM_16BIT)
+            if (minBuffer <= 0) {
+                finishFailed(
+                    MESSAGE_START,
+                    "getMinBufferSize=$minBuffer",
+                )
+                return
+            }
+            val rec = AudioRecord(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                SAMPLE_RATE,
+                CHANNEL_IN_MONO,
+                ENCODING_PCM_16BIT,
+                maxOf(minBuffer, ListenGate.FRAME_BYTES * 4),
+            )
+            local = rec
+            record = rec
+            if (rec.state != AudioRecord.STATE_INITIALIZED) {
+                finishFailed(MESSAGE_START, "state=${rec.state} (마이크를 다른 앱이 쓰고 있을 수 있어요)")
+                return
+            }
+            rec.startRecording()
+            if (rec.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                finishFailed(MESSAGE_START, "recordingState=${rec.recordingState}")
+                return
+            }
+            if (stopping) {
+                // The wearer cancelled while the microphone was opening.
+                markFinished()
+                return
+            }
+            post { runCatching { onStarted() } }
+
+            val frame = ByteArray(ListenGate.FRAME_BYTES)
+            gate.begin(SystemClock.elapsedRealtime())
+            while (!stopping) {
+                val read = rec.read(frame, 0, frame.size)
+                if (read < 0) {
+                    finishFailed(MESSAGE_START, "read=$read")
+                    return
+                }
+                if (read == 0) continue
+                pcm.append(frame, read)
+                val now = SystemClock.elapsedRealtime()
+                when (gate.onLevel(WavUtil.rms(frame, 0, read), now)) {
+                    ListenGate.Decision.NOTHING -> {
+                        finishNothing()
+                        return
+                    }
+                    ListenGate.Decision.DONE,
+                    ListenGate.Decision.MAX,
+                    -> {
+                        finishRecorded()
+                        return
+                    }
+                    ListenGate.Decision.CONTINUE -> Unit
+                }
+            }
+            if (deliverOnStop) finishRecorded() else markFinished()
+        } catch (security: SecurityException) {
+            finishFailed(MESSAGE_PERMISSION, CrashReport.summary(null, security), permissionMissing = true)
+        } catch (state: IllegalStateException) {
+            finishFailed(MESSAGE_START, CrashReport.summary(null, state))
+        } catch (t: Throwable) {
+            finishFailed(MESSAGE_START, CrashReport.summary(null, t))
+        } finally {
+            runCatching { local?.stop() }
+            runCatching { local?.release() }
+            if (record === local) record = null
+        }
+    }
+
+    /**
+     * Ends a listen as a finished sentence. The silence before the other person
+     * started talking is trimmed off, and anything shorter than the minimum is
+     * reported as "nothing heard" rather than sent to Gemini.
+     */
+    private fun finishRecorded() {
+        if (!markFinished()) return
+        val bytes = pcm.snapshot()
+        val drop = gate.leadingBytesToDrop(ListenGate.FRAME_BYTES)
+        val wav = WavUtil.wrap(bytes, drop.coerceAtMost(bytes.size))
+        if (WavUtil.durationMs(wav.size - WavUtil.HEADER_BYTES) < MIN_SEND_MS) {
+            post { runCatching { onNothing(MESSAGE_NOTHING) } }
+            return
+        }
+        post { runCatching { onRecorded(wav) } }
+    }
+
+    private fun finishNothing() {
+        if (!markFinished()) return
+        post { runCatching { onNothing(MESSAGE_NOTHING) } }
+    }
+
+    private fun finishFailed(message: String, detail: String, permissionMissing: Boolean = false) {
+        if (!markFinished()) return
+        Log.e(TAG, "phone audio failed · $detail")
+        post {
+            runCatching { onFailed(PhoneAudioFailure(message, permissionMissing, detail)) }
+        }
+    }
+
+    /** The first ending wins; later ones (including [cancel]) change nothing. */
+    private fun markFinished(): Boolean = synchronized(lock) {
+        if (finished) return false
+        finished = true
+        true
+    }
+
+    private fun releaseRecord() {
+        val rec = record ?: return
+        record = null
+        runCatching { rec.stop() }
+        runCatching { rec.release() }
+    }
+
+    private fun post(block: () -> Unit) {
+        runCatching { main.post(block) }
+    }
+
+    companion object {
+        private const val TAG = "TravelCoach"
+
+        const val SAMPLE_RATE = WavUtil.DEFAULT_SAMPLE_RATE
+        private const val CHANNEL_IN_MONO = android.media.AudioFormat.CHANNEL_IN_MONO
+        private const val ENCODING_PCM_16BIT = android.media.AudioFormat.ENCODING_PCM_16BIT
+
+        /** A press shorter than this is a mis-tap, not an utterance. */
+        const val MIN_SEND_MS = 400
+
+        const val MESSAGE_PERMISSION = "폰 설정에서 마이크 권한을 먼저 허용해 주세요"
+        const val MESSAGE_START = "폰 마이크를 열지 못했어요 · 잠시 뒤 다시 눌러 주세요"
+        const val MESSAGE_NOTHING = "아무 말도 들리지 않았어요 · 상대방 쪽으로 폰을 향해 보세요"
+
+        /** True when the app may use the microphone at all. Never throws. */
+        fun hasPermission(context: Context): Boolean = try {
+            context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        } catch (t: Throwable) {
+            false
+        }
+    }
+}

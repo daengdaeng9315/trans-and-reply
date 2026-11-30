@@ -36,6 +36,7 @@ class CoachLogicTest {
         phoneMicBlocked: Boolean = false,
         micPermissionNeeded: Boolean = false,
         phoneScreenActive: Boolean = false,
+        pocketActive: Boolean = false,
         result: CoachResult? = null,
     ) = CoachState(
         result = result,
@@ -47,6 +48,7 @@ class CoachLogicTest {
         micPermissionNeeded = micPermissionNeeded,
         phoneMicBlocked = phoneMicBlocked,
         phoneScreenActive = phoneScreenActive,
+        pocketActive = pocketActive,
     )
 
     // ---- where a listen press may go ---------------------------------------
@@ -61,12 +63,32 @@ class CoachLogicTest {
     fun `the glasses mic never needs the phone screen`() {
         assertEquals(PhoneListenRoute.GLASSES, PhoneListenPolicy.route(CoachMicSource.GLASSES, phoneUiActive = true))
         assertEquals(PhoneListenRoute.GLASSES, PhoneListenPolicy.route(CoachMicSource.GLASSES, phoneUiActive = false))
+        assertEquals(
+            PhoneListenRoute.GLASSES,
+            PhoneListenPolicy.route(CoachMicSource.GLASSES, phoneUiActive = false, pocketActive = true),
+        )
+    }
+
+    @Test
+    fun `pocket mode answers the press with the screen off`() {
+        assertEquals(
+            PhoneListenRoute.POCKET,
+            PhoneListenPolicy.route(CoachMicSource.PHONE, phoneUiActive = false, pocketActive = true),
+        )
+        // Pocket mode is the ear even when the screen happens to be up.
+        assertEquals(
+            PhoneListenRoute.POCKET,
+            PhoneListenPolicy.route(CoachMicSource.PHONE, phoneUiActive = true, pocketActive = true),
+        )
     }
 
     @Test
     fun `the screen-off sentence says what to do and names the glasses mic`() {
         val message = PhoneListenPolicy.MESSAGE_SCREEN_OFF
-        assertTrue(message.contains("폰에서 여행 코치 화면을 켜 둔"))
+        assertEquals(
+            "폰에서 여행 코치 화면이나 '주머니 대기'를 켜 주세요 · 안경 마이크로 듣기로도 들을 수 있어요",
+            message,
+        )
         assertTrue(message.contains("안경 마이크"))
     }
 
@@ -109,7 +131,7 @@ class CoachLogicTest {
         assertTrue(page.actions.any { it.id == CoachPages.ACTION_LISTEN_GLASSES })
         // The page says what to do instead of leaving the wearer with a silent listen.
         assertTrue((page.body as PageBody.Summary).text.orEmpty().contains("안경 마이크"))
-        assertTrue((page.body as PageBody.Summary).text.orEmpty().contains("폰에서 여행 코치 화면을 켜 둔"))
+        assertTrue((page.body as PageBody.Summary).text.orEmpty().contains("폰에서 여행 코치 화면이나 '주머니 대기'를 켜"))
     }
 
     @Test
@@ -117,7 +139,7 @@ class CoachLogicTest {
         val page = CoachPages.page(state(phoneScreenActive = false), revision = 13) as NexusPage.Content
         val body = page.body as PageBody.Summary
         val listen = body.items.first { it.id == "listen" }
-        assertTrue(listen.sub.orEmpty().contains("폰에서 여행 코치 화면을 켜 둔"))
+        assertTrue(listen.sub.orEmpty().contains("폰에서 여행 코치 화면이나 '주머니 대기'를"))
         // Before a press the page stays short: the glasses-mic row comes with the refusal.
         assertEquals(listOf("listen"), body.items.map { it.id })
         assertTrue(body.facts.any { it.id == "phone" && it.value == "꺼짐" })
@@ -129,8 +151,21 @@ class CoachLogicTest {
         val body = page.body as PageBody.Summary
         val listen = body.items.first { it.id == "listen" }
         assertTrue(listen.sub.orEmpty().contains("폰 마이크"))
-        assertFalse(listen.sub.orEmpty().contains("켜 둔 채로 눌러야"))
-        assertTrue(body.facts.any { it.id == "phone" && it.value == "켜짐" })
+        assertFalse(listen.sub.orEmpty().contains("켜야 열립니다"))
+        assertTrue(body.facts.any { it.id == "phone" && it.value == "화면 켜짐" })
+    }
+
+    @Test
+    fun `with pocket mode on the page says the screen may stay off`() {
+        val page = CoachPages.page(
+            state(phoneScreenActive = false, pocketActive = true),
+            revision = 15,
+        ) as NexusPage.Content
+        val body = page.body as PageBody.Summary
+        val listen = body.items.first { it.id == "listen" }
+        assertTrue(listen.sub.orEmpty().contains("주머니 대기"))
+        assertTrue(listen.sub.orEmpty().contains("화면이 꺼져 있어도"))
+        assertTrue(body.facts.any { it.id == "phone" && it.value == "주머니 대기" })
     }
 
     @Test

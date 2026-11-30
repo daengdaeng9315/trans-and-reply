@@ -6,11 +6,21 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Base64
 
 /**
- * One Gemini `generateContent` call that turns an utterance the wearer just heard
- * into a Korean translation plus three things they could say back, each with a
- * Korean reading.
+ * One Gemini `generateContent` call that turns what the wearer just heard into a
+ * Korean translation plus three things they could say back, each with a Korean
+ * reading.
+ *
+ * Two ways in, one way out:
+ *
+ * - [translate] takes a sentence another part of the phone already recognised.
+ * - [translateAudio] takes the recording itself (16 kHz mono PCM WAV) and lets
+ *   Gemini both hear and translate it in the same call. That is the v0.1.6 phone
+ *   path: the app records with [PhoneAudioRecorder] and never asks the phone's
+ *   speech service anything, so a stuck `SpeechRecognizer` cannot leave the
+ *   wearer on "듣는 중…".
  *
  * Blocking: call it off the main thread.
  */
@@ -18,6 +28,15 @@ object GeminiClient {
     private const val ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/"
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 30_000
+
+    /** What the audio part is labelled as; Gemini decodes it from the header. */
+    const val AUDIO_MIME = "audio/wav"
+
+    /** The whole instruction that goes beside the recording. */
+    const val AUDIO_INSTRUCTION =
+        "Listen to the audio of what the other person just said to the traveller, " +
+            "then answer with the JSON described in your instructions. " +
+            "Transcribe it yourself: write what you hear in \"original\"."
 
     data class Outcome(val result: CoachResult?, val error: String?)
 
@@ -28,41 +47,31 @@ object GeminiClient {
         utterance: String,
         hint: String,
     ): Outcome {
-        val key = apiKey.trim()
-        if (key.isEmpty()) return Outcome(null, "Gemini API 키를 먼저 저장해 주세요")
         val spoken = utterance.trim()
         if (spoken.isEmpty()) return Outcome(null, "들은 말이 비어 있어요")
+        return send(apiKey, model, textBody(language, spoken, hint), language, spoken)
+    }
 
-        val system = buildString {
-            append("You are a live conversation coach for a Korean traveller. ")
-            append("The traveller speaks Korean and does not speak ")
-            append(language.promptName)
-            append(". You receive one short utterance that the OTHER person just said to them, in ")
-            append(language.promptName)
-            append(". ")
-            append("Answer with ONE JSON object and nothing else — no markdown, no code fence, no commentary — with these keys:\n")
-            append("{\n")
-            append("  \"original\": the utterance as heard, cleaned up, same language, at most 60 characters,\n")
-            append("  \"translation\": natural Korean translation of the utterance,\n")
-            append("  \"context\": one short Korean sentence guessing what the other person wants or what is happening, at most 40 characters,\n")
-            append("  \"replies\": exactly 3 objects, best first, each {\"text\": what the traveller can say back in ")
-            append(language.promptName)
-            append(", at most 25 characters, polite form,\n")
-            append("              \"pron\": that reply written in Hangul the way a Korean reads it aloud,\n")
-            append("              \"ko\": its Korean meaning, at most 25 characters,\n")
-            append("              \"kind\": one of \"yes\", \"no\", \"answer\", \"ask\", \"thanks\"},\n")
-            append("  \"tip\": one short Korean tip about manners or wording, at most 40 characters, or \"\"\n")
-            append("}\n")
-            append("Rules: the first reply must directly answer the utterance if it is a question. ")
-            append("Include a simple yes and no reply when the utterance is a yes/no question. ")
-            append("If a scene hint is given, fit the replies to it. ")
-            append("Write pronunciation in Hangul syllables only, no Roman letters. ")
-            append("Never add fields, never nest replies, never use markdown.")
-        }
+    /**
+     * The same translation, heard instead of read: [wavBytes] is a complete WAV file
+     * ([WavUtil.wrap]) sent as one `inline_data` part beside a one-line instruction.
+     */
+    fun translateAudio(
+        apiKey: String,
+        model: String,
+        language: CoachLanguage,
+        wavBytes: ByteArray,
+        hint: String,
+    ): Outcome {
+        if (wavBytes.size <= WavUtil.HEADER_BYTES) return Outcome(null, "들은 소리가 비어 있어요")
+        return send(apiKey, model, audioBody(language, wavBytes, hint), language, "")
+    }
 
+    /** The text request: one `text` part carrying the other person's sentence. */
+    internal fun textBody(language: CoachLanguage, utterance: String, hint: String): JSONObject {
         val userText = buildString {
             append("Utterance: \"")
-            append(spoken.replace("\"", "'"))
+            append(utterance.replace("\"", "'"))
             append("\"")
             if (hint.isNotBlank()) {
                 append("\nScene: ")
@@ -70,30 +79,96 @@ object GeminiClient {
             }
             append("\nJSON only.")
         }
+        return body(
+            parts = JSONArray().put(JSONObject().put("text", userText)),
+            language = language,
+        )
+    }
 
-        val body = JSONObject()
+    /** The audio request: the instruction, then the recording itself as inline data. */
+    internal fun audioBody(language: CoachLanguage, wavBytes: ByteArray, hint: String): JSONObject {
+        val instruction = buildString {
+            append(AUDIO_INSTRUCTION)
+            if (hint.isNotBlank()) {
+                append(" Scene: ")
+                append(hint.trim())
+                append(". Write the replies for that scene.")
+            }
+        }
+        val parts = JSONArray()
+            .put(JSONObject().put("text", instruction))
             .put(
-                "system_instruction",
                 JSONObject().put(
-                    "parts",
-                    JSONArray().put(JSONObject().put("text", system)),
-                ),
-            )
-            .put(
-                "contents",
-                JSONArray().put(
+                    "inline_data",
                     JSONObject()
-                        .put("role", "user")
-                        .put("parts", JSONArray().put(JSONObject().put("text", userText))),
+                        .put("mime_type", AUDIO_MIME)
+                        .put("data", Base64.getEncoder().encodeToString(wavBytes)),
                 ),
             )
-            .put(
-                "generationConfig",
-                JSONObject()
-                    .put("responseMimeType", "application/json")
-                    .put("maxOutputTokens", 4096),
-            )
+        return body(parts = parts, language = language)
+    }
 
+    private fun body(parts: JSONArray, language: CoachLanguage): JSONObject = JSONObject()
+        .put(
+            "system_instruction",
+            JSONObject().put(
+                "parts",
+                JSONArray().put(JSONObject().put("text", instruction(language))),
+            ),
+        )
+        .put(
+            "contents",
+            JSONArray().put(
+                JSONObject()
+                    .put("role", "user")
+                    .put("parts", parts),
+            ),
+        )
+        .put(
+            "generationConfig",
+            JSONObject()
+                .put("responseMimeType", "application/json")
+                .put("maxOutputTokens", 4096),
+        )
+
+    /** The one system prompt both paths share. */
+    private fun instruction(language: CoachLanguage): String = buildString {
+        append("You are a live conversation coach for a Korean traveller. ")
+        append("The traveller speaks Korean and does not speak ")
+        append(language.promptName)
+        append(". You receive one short utterance that the OTHER person just said to them, in ")
+        append(language.promptName)
+        append(" — either as text or as a short audio recording of that person speaking. ")
+        append("Answer with ONE JSON object and nothing else — no markdown, no code fence, no commentary — with these keys:\n")
+        append("{\n")
+        append("  \"original\": the utterance as heard, cleaned up, same language, at most 60 characters,\n")
+        append("  \"translation\": natural Korean translation of the utterance,\n")
+        append("  \"context\": one short Korean sentence guessing what the other person wants or what is happening, at most 40 characters,\n")
+        append("  \"replies\": exactly 3 objects, best first, each {\"text\": what the traveller can say back in ")
+        append(language.promptName)
+        append(", at most 25 characters, polite form,\n")
+        append("              \"pron\": that reply written in Hangul the way a Korean reads it aloud,\n")
+        append("              \"ko\": its Korean meaning, at most 25 characters,\n")
+        append("              \"kind\": one of \"yes\", \"no\", \"answer\", \"ask\", \"thanks\"},\n")
+        append("  \"tip\": one short Korean tip about manners or wording, at most 40 characters, or \"\"\n")
+        append("}\n")
+        append("Rules: the first reply must directly answer the utterance if it is a question. ")
+        append("Include a simple yes and no reply when the utterance is a yes/no question. ")
+        append("If a scene hint is given, fit the replies to it. ")
+        append("If the audio is unclear, still give your best guess instead of refusing. ")
+        append("Write pronunciation in Hangul syllables only, no Roman letters. ")
+        append("Never add fields, never nest replies, never use markdown.")
+    }
+
+    private fun send(
+        apiKey: String,
+        model: String,
+        requestBody: JSONObject,
+        language: CoachLanguage,
+        fallbackOriginal: String,
+    ): Outcome {
+        val key = apiKey.trim()
+        if (key.isEmpty()) return Outcome(null, "Gemini API 키를 먼저 저장해 주세요")
         val url = ENDPOINT + model.trim() + ":generateContent"
         var connection: HttpURLConnection? = null
         return try {
@@ -105,7 +180,7 @@ object GeminiClient {
                 setRequestProperty("Content-Type", "application/json")
                 setRequestProperty("x-goog-api-key", key)
             }
-            connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            connection.outputStream.use { it.write(requestBody.toString().toByteArray(Charsets.UTF_8)) }
             val status = connection.responseCode
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
             val raw = stream?.let(::readAll).orEmpty()
@@ -124,7 +199,7 @@ object GeminiClient {
             Outcome(
                 base.copy(
                     language = language,
-                    original = base.original.ifBlank { spoken },
+                    original = base.original.ifBlank { fallbackOriginal },
                     createdAt = System.currentTimeMillis(),
                 ),
                 null,
