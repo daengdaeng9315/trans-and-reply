@@ -22,6 +22,12 @@ object WavUtil {
     const val DEFAULT_CHANNELS = 1
     const val DEFAULT_BITS_PER_SAMPLE = 16
 
+    /** Peak [normalizePcm] lifts a quiet recording to (of 32767, so ~3 dB of headroom). */
+    const val DEFAULT_TARGET_PEAK = 24_000
+
+    /** The most [normalizePcm] will amplify by, so a silent room stays quiet. */
+    const val DEFAULT_MAX_GAIN = 8.0f
+
     /** Bytes one second of 16-bit mono audio at [sampleRate] takes. */
     fun bytesPerSecond(
         sampleRate: Int = DEFAULT_SAMPLE_RATE,
@@ -113,15 +119,73 @@ object WavUtil {
         var count = 0
         var index = offset.coerceAtLeast(0)
         while (index + 1 < end) {
-            val low = pcm[index].toInt() and 0xFF
-            val high = pcm[index + 1].toInt() // signed: the high byte carries the sign
-            val sample = (high shl 8) or low
+            val sample = sampleAt(pcm, index)
             sum += (sample.toDouble() * sample.toDouble())
             count += 1
             index += 2
         }
         if (count == 0) return 0.0
         return kotlin.math.sqrt(sum / count)
+    }
+
+    /**
+     * The samples from [offset] to the end, amplified so the loudest one sits at
+     * [targetPeak] — no more than [maxGain] times louder (v0.1.7).
+     *
+     * This is what makes a distant voice or a speaker usable: the phone records a
+     * sentence from a metre away at a few hundred peak, and Gemini recognises the
+     * same sentence far better when it arrives at [DEFAULT_TARGET_PEAK]. Gain is one
+     * flat factor for the whole utterance, so the shape of the sound — and with it
+     * what was said — is untouched; a peak above [targetPeak] is never scaled: at
+     * that level the recording is already loud, and multiplying it would clip.
+     *
+     * Silence (every sample 0) stays silence, and a recording whose peak is under 8
+     * counts is still only lifted [maxGain] times — a silent room must not become a
+     * wall of amplified hiss for Gemini to invent words from.
+     *
+     * Pure Kotlin and allocation-visible on purpose: the JVM tests check the exact
+     * gain, the clipping bound and the silence case without a phone.
+     */
+    fun normalizePcm(
+        pcm: ByteArray,
+        offset: Int = 0,
+        targetPeak: Int = DEFAULT_TARGET_PEAK,
+        maxGain: Float = DEFAULT_MAX_GAIN,
+    ): ByteArray {
+        val start = offset.coerceIn(0, pcm.size).let { it - (it % 2) }
+        val size = pcm.size - start
+        val out = ByteArray(size)
+        if (size < 2) return out
+        var peak = 0
+        var index = start
+        while (index + 1 < pcm.size) {
+            val absolute = kotlin.math.abs(sampleAt(pcm, index).toLong())
+            if (absolute > peak) peak = absolute.toInt()
+            index += 2
+        }
+        if (peak == 0) return out // all silence: a flat copy, never amplified
+        val gain = (targetPeak.toFloat() / peak).coerceAtMost(maxGain)
+        if (gain <= 1.0f) { // already at least as loud as the target: leave it alone
+            pcm.copyInto(out, 0, start, pcm.size)
+            return out
+        }
+        var write = 0
+        index = start
+        while (index + 1 < pcm.size) {
+            val scaled = (sampleAt(pcm, index) * gain).toInt().coerceIn(-32_768, 32_767)
+            out[write] = (scaled and 0xFF).toByte()
+            out[write + 1] = ((scaled shr 8) and 0xFF).toByte()
+            write += 2
+            index += 2
+        }
+        return out
+    }
+
+    /** One 16-bit little-endian sample at [index]. */
+    private fun sampleAt(pcm: ByteArray, index: Int): Int {
+        val low = pcm[index].toInt() and 0xFF
+        val high = pcm[index + 1].toInt() // signed: the high byte carries the sign
+        return (high shl 8) or low
     }
 
     private fun writeIntLe(target: ByteArray, at: Int, value: Int) {

@@ -264,7 +264,7 @@ class CoachSettingsActivity : Activity() {
                     this@CoachSettingsActivity,
                     NexusPluginIcons.drawableFor("globe"),
                     "여행 코치",
-                    "로키드 안경 번역 · 대답 추천 · v0.1.6",
+                    "로키드 안경 번역 · 대답 추천 · v0.1.7",
                 ),
                 NexusUi.block(),
             )

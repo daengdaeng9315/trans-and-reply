@@ -125,7 +125,13 @@ class PhoneAudioRecorder(
                 return
             }
             val rec = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                // MIC, not VOICE_RECOGNITION (v0.1.7): on Samsung phones the
+                // recognition source runs with automatic gain control off and a
+                // low-sensitivity near-field pick-up, so a person a metre away, a
+                // speaker or a phone in a pocket was recorded far too quietly for
+                // either the level gate or Gemini to make a sentence of it. MIC is
+                // the plain ambient capture the Rokid translator app uses.
+                MediaRecorder.AudioSource.MIC,
                 SAMPLE_RATE,
                 CHANNEL_IN_MONO,
                 ENCODING_PCM_16BIT,
@@ -196,8 +202,11 @@ class PhoneAudioRecorder(
     private fun finishRecorded() {
         if (!markFinished()) return
         val bytes = pcm.snapshot()
-        val drop = gate.leadingBytesToDrop(ListenGate.FRAME_BYTES)
-        val wav = WavUtil.wrap(bytes, drop.coerceAtMost(bytes.size))
+        val drop = gate.leadingBytesToDrop(ListenGate.FRAME_BYTES).coerceAtMost(bytes.size)
+        // v0.1.7: lift what came in to a fixed peak before Gemini hears it, so a
+        // quiet or distant sentence is as easy to recognise as a loud one.
+        val samples = WavUtil.normalizePcm(bytes, drop)
+        val wav = WavUtil.wrap(samples)
         if (WavUtil.durationMs(wav.size - WavUtil.HEADER_BYTES) < MIN_SEND_MS) {
             post { runCatching { onNothing(MESSAGE_NOTHING) } }
             return

@@ -15,6 +15,28 @@ class ListenGateTest {
     private val soft = ListenGate.SILENCE_RMS - 100
 
     @Test
+    fun `v0_1_7 thresholds hear a distant or quiet voice that the old levels missed`() {
+        // The old pair (900/550) is what v0.1.6 used; a person a metre away or a
+        // phone on a table came in around 400–600 and was dropped.
+        assertEquals(220.0, ListenGate.SPEECH_RMS, 0.0)
+        assertEquals(130.0, ListenGate.SILENCE_RMS, 0.0)
+        val gate = ListenGate().apply { begin(0) }
+        assertEquals(ListenGate.Decision.CONTINUE, gate.onLevel(400.0, 0))
+        assertTrue(gate.speechStarted)
+        // A syllable under the silence level still does not end the sentence.
+        assertEquals(ListenGate.Decision.CONTINUE, gate.onLevel(100.0, 500))
+    }
+
+    @Test
+    fun `a quiet room stays below both levels`() {
+        val gate = ListenGate().apply { begin(0) }
+        // Room tone of a quiet shop / a phone in a pocket: tens of RMS.
+        assertEquals(ListenGate.Decision.CONTINUE, gate.onLevel(60.0, 100))
+        assertEquals(ListenGate.Decision.CONTINUE, gate.onLevel(120.0, 1_000))
+        assertFalse(gate.speechStarted)
+    }
+
+    @Test
     fun `six seconds of nothing ends the listen as nothing heard`() {
         val gate = ListenGate().apply { begin(0) }
         var decided: ListenGate.Decision? = null

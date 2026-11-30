@@ -19,6 +19,14 @@ package com.daengdaeng.rokid.plugin.travelcoach
  * count as speech continuing. The two differ so a soft syllable inside a sentence
  * is not mistaken for the end of it.
  *
+ * v0.1.7 lowered both from 900/550. Those levels were tuned on the close-up phone
+ * microphone and left out everything the wearer actually needs: a person talking a
+ * metre away, a phone lying on a table, a phone in a pocket, a speaker playing the
+ * other side's reply. The phone's own voice-recognition source also recorded very
+ * quietly on Samsung, so a real sentence arrived well under 900 and either never
+ * opened the listen or ended it at the first quiet syllable. 220/130 still clears
+ * the room tone of a quiet shop (tens of RMS) with room to spare.
+ *
  * Pure Kotlin and time-injected on purpose: the JVM unit tests drive the whole
  * state machine with fake timestamps, no microphone.
  */
@@ -102,10 +110,10 @@ class ListenGate(
 
     companion object {
         /** RMS a frame must reach to count as the other person talking. */
-        const val SPEECH_RMS = 900.0
+        const val SPEECH_RMS = 220.0
 
         /** RMS below which a frame inside a sentence counts as quiet. */
-        const val SILENCE_RMS = 550.0
+        const val SILENCE_RMS = 130.0
 
         /** 50 ms of 16 kHz mono 16-bit audio — the frame the recorder reads. */
         const val FRAME_BYTES = 1600

@@ -101,4 +101,83 @@ class WavUtilTest {
         assertEquals(0.0, WavUtil.rms(pcm, 2, 100), 0.001)
         assertTrue(WavUtil.rms(pcm, 0, 2) > 30_000)
     }
+
+    // ---- normalizePcm (v0.1.7) -------------------------------------------
+
+    /** [samples] as 16-bit little-endian PCM. */
+    private fun pcmOf(vararg samples: Int): ByteArray {
+        val bytes = ByteArray(samples.size * 2)
+        samples.forEachIndexed { i, sample ->
+            bytes[i * 2] = (sample and 0xFF).toByte()
+            bytes[i * 2 + 1] = ((sample shr 8) and 0xFF).toByte()
+        }
+        return bytes
+    }
+
+    private fun sampleAt(bytes: ByteArray, index: Int): Int =
+        (bytes[index].toInt() and 0xFF) or (bytes[index + 1].toInt() shl 8)
+
+    private fun peakOf(bytes: ByteArray): Int {
+        var peak = 0
+        var index = 0
+        while (index + 1 < bytes.size) {
+            peak = maxOf(peak, kotlin.math.abs(sampleAt(bytes, index)))
+            index += 2
+        }
+        return peak
+    }
+
+    @Test
+    fun `a quiet recording is lifted to the target peak and keeps its shape`() {
+        // A voice a metre away: peak 4 000, same samples in the same order.
+        val original = pcmOf(0, 2_000, -4_000, 3_000)
+        val out = WavUtil.normalizePcm(original)
+        assertEquals(original.size, out.size)
+        assertEquals(WavUtil.DEFAULT_TARGET_PEAK, peakOf(out))
+        val gain = WavUtil.DEFAULT_TARGET_PEAK / 4_000.0
+        assertEquals(2_000 * gain, sampleAt(out, 2).toDouble(), 1.0)
+        assertEquals(-4_000 * gain, sampleAt(out, 4).toDouble(), 1.0)
+        assertEquals(0, sampleAt(out, 0))
+        assertEquals(3_000 * gain, sampleAt(out, 6).toDouble(), 1.0) // the sign is kept
+    }
+
+    @Test
+    fun `a loud recording is never amplified into clipping`() {
+        // Peak 30 000: already louder than the target, so every sample is untouched.
+        val original = pcmOf(30_000, -30_000, 1_000, -32_768)
+        val out = WavUtil.normalizePcm(original)
+        assertTrue(out.contentEquals(original))
+        // −32 768 is the loudest a 16-bit sample can be; nothing may go past it.
+        assertEquals(32_768, peakOf(out))
+    }
+
+    @Test
+    fun `gain is capped so a nearly silent recording stays nearly silent`() {
+        val out = WavUtil.normalizePcm(pcmOf(0, 10, -10, 5))
+        assertEquals((10 * WavUtil.DEFAULT_MAX_GAIN).toDouble(), peakOf(out).toDouble(), 1.0)
+    }
+
+    @Test
+    fun `silence stays silence`() {
+        val out = WavUtil.normalizePcm(ByteArray(1_600))
+        assertEquals(1_600, out.size)
+        assertEquals(0, peakOf(out))
+    }
+
+    @Test
+    fun `normalize drops the leading silence it is given`() {
+        // 4 quiet samples, then a 4 000-peak word: the output starts at the word.
+        val original = pcmOf(0, 0, 0, 0, 4_000, -4_000, 2_000, -2_000)
+        val out = WavUtil.normalizePcm(original, offset = 8)
+        assertEquals(original.size - 8, out.size)
+        assertEquals(WavUtil.DEFAULT_TARGET_PEAK, peakOf(out))
+    }
+
+    @Test
+    fun `normalized samples wrap into a playable wav`() {
+        val wav = WavUtil.wrap(WavUtil.normalizePcm(pcmOf(4_000, -4_000, 2_000, 0)))
+        assertTrue(WavUtil.hasHeader(wav))
+        assertEquals(8, intAt(wav, 40))
+        assertEquals(WavUtil.DEFAULT_TARGET_PEAK, peakOf(wav.copyOfRange(WavUtil.HEADER_BYTES, wav.size)))
+    }
 }
