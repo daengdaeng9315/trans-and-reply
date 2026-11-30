@@ -89,7 +89,9 @@ app/src/main/java/com/daengdaeng/rokid/plugin/travelcoach/
   GeminiClient.kt            Gemini generateContent 호출과 JSON 파싱
   CoachStore.kt              SharedPreferences(키·모델·언어·힌트·마지막 결과)
   CoachModels.kt             결과 모델 · 마이크 소스
-  PhoneSpeech.kt             폰 마이크 듣기(Android SpeechRecognizer) 한 번 세션 — 설정 화면에서만 사용
+  PhoneSpeech.kt             폰 마이크 듣기(Android SpeechRecognizer) 한 번 세션 — 설정 화면에서만 사용, 모든 예외 차단
+  CrashGuard.kt              예기치 않은 종료의 원인을 한 줄로 저장(설정 화면 상단에 표시) · CrashReport
+  TravelCoachApp.kt          Application: 크래시 기록기와 대화 상태를 가장 먼저 준비
 ```
 
 ## 6. 알아 둘 점
@@ -103,6 +105,13 @@ app/src/main/java/com/daengdaeng/rokid/plugin/travelcoach/
   v0.1.3까지는 플러그인 서비스가 직접 `SpeechRecognizer`를 열었는데, 서비스에서 연 인식기가
   안드로이드 14+에서 서비스와 함께 죽어 안경 페이지가 `The plugin cannot show this page now`로 바뀌었습니다.
   **v0.1.4는 서비스가 `SpeechRecognizer`를 전혀 만들지 않고**, 폰 화면(설정 Activity)만 폰 마이크를 엽니다.
+- **v0.1.5 — 앱이 튕기지 않습니다.** 폰 마이크를 여는 모든 지점(`PhoneSpeechSession`의 `start`·`cancel`·`destroy`·생성·음성인식 콜백 9개,
+  설정 화면의 버튼·렌더링)이 `Throwable`까지 잡고, 음성인식 콜백은 항상 메인 스레드로 옮겨 실행합니다.
+  오류가 나면 앱이 종료되는 대신 상태창에 `IllegalStateException: ... @ PhoneSpeech.kt:210`처럼 **원인과 위치**가 표시됩니다.
+  그래도 예기치 않게 프로세스가 죽으면 다음에 설정 화면을 열 때 맨 위에 **지난번 종료 원인 한 줄**이 뜨고, `기록 지우기`로 지울 수 있습니다.
+- **v0.1.5 — 폰 음성인식 화면 폴백.** 이 폰의 앱 내 음성인식기를 열 수 없거나(서비스 없음·바인더 오류·예외),
+  지난번에 그 인식기가 앱을 종료시켰다면, 설정 화면은 **`폰 음성인식 화면으로 듣기`**(`RecognizerIntent.ACTION_RECOGNIZE_SPEECH`)로
+  같은 폰 마이크를 씁니다. 인식된 문장은 앱 내 인식과 똑같이 번역·추천 대답으로 이어집니다.
 - 안경의 읽어주기(TTS)는 안경의 Rokid 음성 설정을 그대로 사용합니다. 일본어 발음이 어색하면
   화면의 한국어 발음을 보고 직접 말하는 편이 낫습니다.
 - 녹음·발화 내용은 저장하지 않고 로그로 남기지 않습니다. 마지막 결과만 폰에 남습니다.

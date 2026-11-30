@@ -39,6 +39,18 @@ class CoachStore(context: Context) {
             .putString(KEY_LAST_RESULT, value?.toJsonString())
             .apply()
 
+    /**
+     * One line saying why the process last died, written by [CrashGuard] and shown at
+     * the top of the settings screen. It is cleared when the wearer dismisses it.
+     */
+    var lastCrash: String?
+        get() = prefs.getString(KEY_LAST_CRASH, null)?.takeIf { it.isNotBlank() }
+        set(value) = prefs.edit().putString(KEY_LAST_CRASH, value?.trim()).apply()
+
+    fun clearCrash() {
+        prefs.edit().remove(KEY_LAST_CRASH).apply()
+    }
+
     fun hasKey(): Boolean = apiKey.isNotEmpty()
 
     /** The tail of the saved key, so the screen can say one is stored without showing it. */
@@ -65,5 +77,6 @@ class CoachStore(context: Context) {
         private const val KEY_MIC_SOURCE = "mic_source"
         private const val KEY_HINT = "hint"
         private const val KEY_LAST_RESULT = "last_result"
+        private const val KEY_LAST_CRASH = "last_crash"
     }
 }
