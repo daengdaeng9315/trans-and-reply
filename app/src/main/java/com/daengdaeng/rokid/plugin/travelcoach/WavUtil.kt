@@ -26,7 +26,7 @@ object WavUtil {
     const val DEFAULT_TARGET_PEAK = 24_000
 
     /** The most [normalizePcm] will amplify by, so a silent room stays quiet. */
-    const val DEFAULT_MAX_GAIN = 8.0f
+    const val DEFAULT_MAX_GAIN = 4.0f
 
     /** Bytes one second of 16-bit mono audio at [sampleRate] takes. */
     fun bytesPerSecond(
@@ -130,7 +130,8 @@ object WavUtil {
 
     /**
      * The samples from [offset] to the end, amplified so the loudest one sits at
-     * [targetPeak] — no more than [maxGain] times louder (v0.1.7).
+     * [targetPeak] — no more than [maxGain] times louder (v0.1.7, capped at 4x in
+     * v0.1.8).
      *
      * This is what makes a distant voice or a speaker usable: the phone records a
      * sentence from a metre away at a few hundred peak, and Gemini recognises the
@@ -139,9 +140,11 @@ object WavUtil {
      * what was said — is untouched; a peak above [targetPeak] is never scaled: at
      * that level the recording is already loud, and multiplying it would clip.
      *
-     * Silence (every sample 0) stays silence, and a recording whose peak is under 8
-     * counts is still only lifted [maxGain] times — a silent room must not become a
-     * wall of amplified hiss for Gemini to invent words from.
+     * Silence (every sample 0) stays silence, and a recording whose peak is under
+     * [DEFAULT_TARGET_PEAK] / [maxGain] is still only lifted [maxGain] times — a
+     * silent room must not become a wall of amplified hiss for Gemini to invent
+     * words from. v0.1.8 lowered the cap from 8x to 4x for exactly that case: an
+     * 8x lift turned a pocket's rustle into something that sounded like speech.
      *
      * Pure Kotlin and allocation-visible on purpose: the JVM tests check the exact
      * gain, the clipping bound and the silence case without a phone.

@@ -15,16 +15,29 @@ class ListenGateTest {
     private val soft = ListenGate.SILENCE_RMS - 100
 
     @Test
-    fun `v0_1_7 thresholds hear a distant or quiet voice that the old levels missed`() {
-        // The old pair (900/550) is what v0.1.6 used; a person a metre away or a
-        // phone on a table came in around 400–600 and was dropped.
-        assertEquals(220.0, ListenGate.SPEECH_RMS, 0.0)
-        assertEquals(130.0, ListenGate.SILENCE_RMS, 0.0)
+    fun `v0_1_8 thresholds sit between the old levels and still hear a normal voice`() {
+        // v0.1.6 used 900/550 (close-up only), v0.1.7 went to 220/130 (opened on
+        // rustling and street noise), v0.1.8 settles at 380/200.
+        assertEquals(380.0, ListenGate.SPEECH_RMS, 0.0)
+        assertEquals(200.0, ListenGate.SILENCE_RMS, 0.0)
         val gate = ListenGate().apply { begin(0) }
         assertEquals(ListenGate.Decision.CONTINUE, gate.onLevel(400.0, 0))
         assertTrue(gate.speechStarted)
         // A syllable under the silence level still does not end the sentence.
-        assertEquals(ListenGate.Decision.CONTINUE, gate.onLevel(100.0, 500))
+        assertEquals(ListenGate.Decision.CONTINUE, gate.onLevel(190.0, 500))
+    }
+
+    @Test
+    fun `rustling and street noise no longer count as speech`() {
+        val gate = ListenGate().apply { begin(0) }
+        // v0.1.7 opened a listen at 220: a sleeve, a chair or a pocket rub landed
+        // there, the recording held no words, and the model filled the gap in.
+        listOf(230.0, 300.0, 370.0).forEach { level ->
+            val fresh = ListenGate().apply { begin(0) }
+            assertEquals(ListenGate.Decision.CONTINUE, fresh.onLevel(level, 100))
+            assertFalse("RMS $level must not start speech", fresh.speechStarted)
+        }
+        assertFalse(gate.speechStarted)
     }
 
     @Test
@@ -32,7 +45,7 @@ class ListenGateTest {
         val gate = ListenGate().apply { begin(0) }
         // Room tone of a quiet shop / a phone in a pocket: tens of RMS.
         assertEquals(ListenGate.Decision.CONTINUE, gate.onLevel(60.0, 100))
-        assertEquals(ListenGate.Decision.CONTINUE, gate.onLevel(120.0, 1_000))
+        assertEquals(ListenGate.Decision.CONTINUE, gate.onLevel(180.0, 1_000))
         assertFalse(gate.speechStarted)
     }
 

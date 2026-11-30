@@ -14,7 +14,11 @@ import com.anezium.rokidbus.shared.PageTarget
  *
  * Left/right columns only exist in the authored Ink HUD; a launcher page is a
  * single column by contract, so the page keeps the same order — translation,
- * then replies — and puts each reply's Korean reading under the sentence.
+ * then replies. Only [PageRow.label] is drawn large and bold, so v0.1.8 puts the
+ * sentence *and* its Korean reading into the label (`はい  [발음: 하이]`) — the
+ * reading was too small to use on the glasses — and keeps the meaning alone in
+ * the lighter `sub` line (`뜻: 네`). The bracketed "발음:" tag separates the two
+ * languages even on the glasses' single-colour display.
  */
 object CoachPages {
     const val MAIN = "travelcoach:main"
@@ -74,7 +78,7 @@ object CoachPages {
             result.replies.forEachIndexed { index, reply ->
                 rows += PageRow(
                     id = "r$index",
-                    label = clip(reply.text, 120),
+                    label = clip(replyLabel(reply), 120),
                     sub = clip(replyLine(reply), 240),
                     target = PageTarget.Action(sayAction(index)),
                 )
@@ -175,14 +179,21 @@ object CoachPages {
         )
     }
 
-    fun replyLine(reply: CoachReply): String = buildString {
-        if (reply.pronunciation.isNotBlank()) append("발음 ").append(reply.pronunciation)
-        if (reply.korean.isNotBlank()) {
-            if (isNotEmpty()) append(" · ")
-            append(reply.korean)
-        }
-        if (isEmpty()) append("눌러서 말하기")
+    /**
+     * The big, bold line of a reply row: the sentence in the other language and,
+     * right after it, the Korean reading tagged with "발음:". The tag is what tells
+     * the two scripts apart on the glasses' mono display, where both are drawn at
+     * the same size and weight.
+     */
+    fun replyLabel(reply: CoachReply): String {
+        val text = reply.text.trim()
+        val pronunciation = reply.pronunciation.trim()
+        return if (pronunciation.isEmpty()) text else "$text  [발음: $pronunciation]"
     }
+
+    /** The small line under a reply row: only what the sentence means. */
+    fun replyLine(reply: CoachReply): String =
+        reply.korean.trim().takeIf { it.isNotEmpty() }?.let { "뜻: $it" } ?: "눌러서 말하기"
 
     fun clip(value: String, limit: Int): String =
         if (value.length <= limit) value else value.take(limit - 1).trimEnd() + "…"

@@ -128,16 +128,16 @@ object CoachInk {
   flex-direction: column;
   gap: 3rpx;
   padding: 9rpx 10rpx;
-  border-width: 1rpx;
+  border-width: 2rpx;
   border-style: solid;
-  border-color: var(--border-color-muted);
+  border-color: var(--border-color-default);
   border-radius: var(--radius-sm, 12rpx);
 }
 .rep-t {
   color: var(--color-primary);
-  font-size: 26rpx;
+  font-size: 28rpx;
   font-weight: 700;
-  line-height: 32rpx;
+  line-height: 36rpx;
 }
 .rep-p {
   color: var(--color-text-primary);
@@ -196,10 +196,13 @@ object CoachInk {
         val result = state.result
         val replies = JSONArray()
         result?.replies?.forEach { reply ->
+            val pronunciation = reply.pronunciation.trim()
             replies.put(
                 JSONObject()
                     .put("t", reply.text)
-                    .put("p", reply.pronunciation)
+                    // Brackets are the only marker that stays readable when the
+                    // glasses draw both lines in the same size and brightness.
+                    .put("p", if (pronunciation.isEmpty()) "" else "[$pronunciation]")
                     .put("k", reply.korean),
             )
         }

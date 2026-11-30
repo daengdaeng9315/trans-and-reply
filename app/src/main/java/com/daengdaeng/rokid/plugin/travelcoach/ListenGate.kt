@@ -24,8 +24,13 @@ package com.daengdaeng.rokid.plugin.travelcoach
  * metre away, a phone lying on a table, a phone in a pocket, a speaker playing the
  * other side's reply. The phone's own voice-recognition source also recorded very
  * quietly on Samsung, so a real sentence arrived well under 900 and either never
- * opened the listen or ended it at the first quiet syllable. 220/130 still clears
- * the room tone of a quiet shop (tens of RMS) with room to spare.
+ * opened the listen or ended it at the first quiet syllable.
+ *
+ * v0.1.8 raised them halfway back (220/130 → 380/200). 220 was low enough that a
+ * rustling sleeve, a chair, traffic through a window or the phone rubbing in a
+ * pocket opened a listen by itself; the recording then held no speech, and the
+ * audio model filled the silence in. 380 still catches a person a metre away and a
+ * phone on a table, while a quiet shop's room tone (tens of RMS) stays below both.
  *
  * Pure Kotlin and time-injected on purpose: the JVM unit tests drive the whole
  * state machine with fake timestamps, no microphone.
@@ -110,10 +115,10 @@ class ListenGate(
 
     companion object {
         /** RMS a frame must reach to count as the other person talking. */
-        const val SPEECH_RMS = 220.0
+        const val SPEECH_RMS = 380.0
 
         /** RMS below which a frame inside a sentence counts as quiet. */
-        const val SILENCE_RMS = 130.0
+        const val SILENCE_RMS = 200.0
 
         /** 50 ms of 16 kHz mono 16-bit audio — the frame the recorder reads. */
         const val FRAME_BYTES = 1600

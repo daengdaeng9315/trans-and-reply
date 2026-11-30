@@ -129,16 +129,26 @@ class WavUtilTest {
 
     @Test
     fun `a quiet recording is lifted to the target peak and keeps its shape`() {
-        // A voice a metre away: peak 4 000, same samples in the same order.
-        val original = pcmOf(0, 2_000, -4_000, 3_000)
+        // A voice a metre away: peak 8 000 — inside the 4x cap — same samples in the
+        // same order.
+        val original = pcmOf(0, 4_000, -8_000, 6_000)
         val out = WavUtil.normalizePcm(original)
         assertEquals(original.size, out.size)
         assertEquals(WavUtil.DEFAULT_TARGET_PEAK, peakOf(out))
-        val gain = WavUtil.DEFAULT_TARGET_PEAK / 4_000.0
-        assertEquals(2_000 * gain, sampleAt(out, 2).toDouble(), 1.0)
-        assertEquals(-4_000 * gain, sampleAt(out, 4).toDouble(), 1.0)
+        val gain = WavUtil.DEFAULT_TARGET_PEAK / 8_000.0
+        assertEquals(4_000 * gain, sampleAt(out, 2).toDouble(), 1.0)
+        assertEquals(-8_000 * gain, sampleAt(out, 4).toDouble(), 1.0)
         assertEquals(0, sampleAt(out, 0))
-        assertEquals(3_000 * gain, sampleAt(out, 6).toDouble(), 1.0) // the sign is kept
+        assertEquals(6_000 * gain, sampleAt(out, 6).toDouble(), 1.0) // the sign is kept
+    }
+
+    @Test
+    fun `the gain cap is four times in v0_1_8`() {
+        assertEquals(4.0f, WavUtil.DEFAULT_MAX_GAIN, 0.0f)
+        // A 4 000-peak rustle would once have been lifted 6x to the target; now only
+        // 4x, so it stays background rather than turning into a voice-like signal.
+        val out = WavUtil.normalizePcm(pcmOf(0, 2_000, -4_000, 3_000))
+        assertEquals(4_000 * 4, peakOf(out))
     }
 
     @Test
@@ -166,8 +176,8 @@ class WavUtilTest {
 
     @Test
     fun `normalize drops the leading silence it is given`() {
-        // 4 quiet samples, then a 4 000-peak word: the output starts at the word.
-        val original = pcmOf(0, 0, 0, 0, 4_000, -4_000, 2_000, -2_000)
+        // 4 quiet samples, then a 8 000-peak word: the output starts at the word.
+        val original = pcmOf(0, 0, 0, 0, 8_000, -8_000, 4_000, -4_000)
         val out = WavUtil.normalizePcm(original, offset = 8)
         assertEquals(original.size - 8, out.size)
         assertEquals(WavUtil.DEFAULT_TARGET_PEAK, peakOf(out))
@@ -175,7 +185,7 @@ class WavUtilTest {
 
     @Test
     fun `normalized samples wrap into a playable wav`() {
-        val wav = WavUtil.wrap(WavUtil.normalizePcm(pcmOf(4_000, -4_000, 2_000, 0)))
+        val wav = WavUtil.wrap(WavUtil.normalizePcm(pcmOf(8_000, -8_000, 4_000, 0)))
         assertTrue(WavUtil.hasHeader(wav))
         assertEquals(8, intAt(wav, 40))
         assertEquals(WavUtil.DEFAULT_TARGET_PEAK, peakOf(wav.copyOfRange(WavUtil.HEADER_BYTES, wav.size)))

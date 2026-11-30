@@ -36,8 +36,14 @@ object GeminiClient {
     const val AUDIO_INSTRUCTION =
         "Listen to the audio of what the other person just said to the traveller, " +
             "then answer with the JSON described in your instructions. " +
-            "Transcribe it yourself: write what you hear in \"original\"."
+            "Transcribe it yourself: write what you hear in \"original\". " +
+            "Do not invent or hallucinate words if the audio is unclear or is only " +
+            "background noise, rustling or silence: when you cannot hear a real " +
+            "utterance, return empty \"original\" and \"translation\" and no replies " +
+            "rather than guessing a sentence."
 
+    /** Shown when the recording held no speech at all, so nothing was invented. */
+    const val MESSAGE_NO_SPEECH = "아무 말도 들리지 않았어요 · 주변 잡음만 녹음된 것 같아요"
     data class Outcome(val result: CoachResult?, val error: String?)
 
     fun translate(
@@ -156,6 +162,7 @@ object GeminiClient {
         append("Include a simple yes and no reply when the utterance is a yes/no question. ")
         append("If a scene hint is given, fit the replies to it. ")
         append("If the audio is unclear, still give your best guess instead of refusing. ")
+        append("If you hear no speech at all — only noise, rustling or silence — return empty original and translation with no replies instead of inventing an utterance. ")
         append("Write pronunciation in Hangul syllables only, no Roman letters. ")
         append("Never add fields, never nest replies, never use markdown.")
     }
@@ -194,6 +201,7 @@ object GeminiClient {
             val json = runCatching { JSONObject(jsonText) }.getOrNull()
                 ?: return Outcome(null, "Gemini 응답을 해석하지 못했어요")
             json.put("lang", language.code)
+            if (noSpeechHeard(json, fallbackOriginal)) return Outcome(null, MESSAGE_NO_SPEECH)
             val base = CoachResult.fromJson(json)
                 ?: return Outcome(null, "Gemini 응답에 번역이 없었어요")
             Outcome(
@@ -210,6 +218,16 @@ object GeminiClient {
             connection?.disconnect()
         }
     }
+
+    /**
+     * True when a request that carried only a recording came back saying it heard no
+     * words — the answer the audio prompt asks for over noise or silence. A typed
+     * utterance is never "nothing": there [fallbackOriginal] is that sentence.
+     */
+    internal fun noSpeechHeard(json: JSONObject, fallbackOriginal: String): Boolean =
+        fallbackOriginal.isBlank() &&
+            json.optString("original").isBlank() &&
+            json.optString("translation").isBlank()
 
     private fun readAll(stream: java.io.InputStream): String =
         BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText() }

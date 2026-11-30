@@ -2,6 +2,7 @@ package com.daengdaeng.rokid.plugin.travelcoach
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -84,6 +85,45 @@ class GeminiAudioRequestTest {
             hint = "",
         )
         assertEquals("Gemini API 키를 먼저 저장해 주세요", outcome.error)
+    }
+
+    @Test
+    fun `the audio instruction forbids inventing words over noise`() {
+        val body = GeminiClient.audioBody(CoachLanguage.JAPANESE, wav(500), hint = "")
+        val instruction = body.getJSONArray("contents")
+            .getJSONObject(0)
+            .getJSONArray("parts")
+            .getJSONObject(0)
+            .getString("text")
+        assertTrue(instruction.contains("Do not invent or hallucinate words"))
+        assertTrue(instruction.contains("background noise"))
+    }
+
+    @Test
+    fun `the system prompt asks for an empty answer rather than a made-up sentence`() {
+        val body = GeminiClient.audioBody(CoachLanguage.JAPANESE, wav(500), hint = "")
+        val system = body.getJSONObject("system_instruction")
+            .getJSONArray("parts")
+            .getJSONObject(0)
+            .getString("text")
+        assertTrue(system.contains("only noise, rustling or silence"))
+        assertTrue(system.contains("instead of inventing an utterance"))
+    }
+
+    @Test
+    fun `an audio answer that heard nothing is reported as nothing, not a translation`() {
+        val empty = JSONObject().put("original", "").put("translation", "")
+        assertTrue(GeminiClient.noSpeechHeard(empty, fallbackOriginal = ""))
+        assertEquals("아무 말도 들리지 않았어요 · 주변 잡음만 녹음된 것 같아요", GeminiClient.MESSAGE_NO_SPEECH)
+        // A typed sentence is never "nothing": the wearer really typed it.
+        assertFalse(GeminiClient.noSpeechHeard(empty, fallbackOriginal = "これ、いくらですか？"))
+        // And anything actually heard goes through the normal parse.
+        assertFalse(
+            GeminiClient.noSpeechHeard(
+                JSONObject().put("original", "いくらですか").put("translation", "얼마예요?"),
+                fallbackOriginal = "",
+            ),
+        )
     }
 
     @Test

@@ -190,10 +190,35 @@ class CoachLogicTest {
         val page = CoachPages.page(state(result = result()), revision = 11) as NexusPage.Content
         val rows = (page.body as PageBody.Summary).items
         assertEquals(listOf("listen", "r0", "r1", "r2", "hud"), rows.map { it.id })
-        assertTrue(rows[1].sub.orEmpty().contains("발음"))
-        assertTrue(rows[1].sub.orEmpty().contains("뜻"))
+        // v0.1.8: the reading rides in the big bold label with the sentence,
+        // tagged so the two scripts stay apart; the meaning alone stays in sub.
+        assertEquals("はい  [발음: 발음]", rows[1].label)
+        assertEquals("뜻: 뜻", rows[1].sub)
+        assertFalse(rows[1].sub.orEmpty().contains("발음"))
         assertEquals("이거 얼마예요?", (page.body as PageBody.Summary).primary)
         assertEquals("これ、いくらですか？", (page.body as PageBody.Summary).secondary)
+    }
+
+    @Test
+    fun `a reply label keeps the sentence alone when there is no reading`() {
+        val bare = CoachReply(text = "はい", pronunciation = " ", korean = "네")
+        assertEquals("はい", CoachPages.replyLabel(bare))
+        assertEquals("뜻: 네", CoachPages.replyLine(bare))
+    }
+
+    @Test
+    fun `a reply sub says how to use the row when the meaning is missing`() {
+        val bare = CoachReply(text = "はい", pronunciation = "하이", korean = "")
+        assertEquals("눌러서 말하기", CoachPages.replyLine(bare))
+        assertTrue(CoachPages.replyLabel(bare).contains("[발음: 하이]"))
+    }
+
+    @Test
+    fun `the reply label is clipped like every other row`() {
+        val long = CoachReply(text = "あ".repeat(100), pronunciation = "가".repeat(100), korean = "뜻")
+        val label = CoachPages.clip(CoachPages.replyLabel(long), 120)
+        assertEquals(120, label.length)
+        assertTrue(label.endsWith("…"))
     }
 
     @Test
@@ -239,6 +264,38 @@ class CoachLogicTest {
         assertEquals("이거 얼마예요?", data.getString("tr"))
         assertEquals(3, data.getJSONArray("replies").length())
         assertFalse(data.getBoolean("empty"))
+    }
+
+    @Test
+    fun `hud brackets the reading so it reads apart from the sentence`() {
+        val first = CoachInk.data(state(result = result())).getJSONArray("replies").getJSONObject(0)
+        assertEquals("はい", first.getString("t"))
+        assertEquals("[발음]", first.getString("p"))
+        assertEquals("뜻", first.getString("k"))
+    }
+
+    @Test
+    fun `hud leaves the reading line empty rather than showing bare brackets`() {
+        val bare = CoachReply(text = "はい", pronunciation = "", korean = "네")
+        val data = CoachInk.data(state(result = result(listOf(bare))))
+        assertEquals("", data.getJSONArray("replies").getJSONObject(0).getString("p"))
+    }
+
+    @Test
+    fun `the hud page draws the reading at the sentence's size and borders every reply`() {
+        val page = CoachInk.PAGE
+        val block = { selector: String ->
+            page.substringAfter("$selector {").substringBefore("}")
+        }
+        val sentence = block(".rep-t")
+        val reading = block(".rep-p")
+        listOf("font-size: 28rpx;", "font-weight: 700;", "line-height: 36rpx;").forEach { rule ->
+            assertTrue("`.rep-t` lost `$rule`", sentence.contains(rule))
+            assertTrue("`.rep-p` lost `$rule`", reading.contains(rule))
+        }
+        val card = block(".rep")
+        assertTrue(card.contains("border-width: 2rpx;"))
+        assertTrue(card.contains("border-color: var(--border-color-default);"))
     }
 
     // ---- stored result -----------------------------------------------------
