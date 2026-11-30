@@ -52,7 +52,6 @@ class CoachSettingsActivity : Activity() {
     private var micPermTitle: TextView? = null
     private var micPermSub: TextView? = null
     private var micPermButton: Button? = null
-    private var crashCardView: View? = null
     private var systemSpeechButton: Button? = null
 
     private var phoneSpeech: PhoneSpeechSession? = null
@@ -292,27 +291,24 @@ class CoachSettingsActivity : Activity() {
      */
     private fun crashCard(): LinearLayout? {
         val crash = runCatching { store.lastCrash }.getOrNull() ?: return null
-        return NexusUi.card(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(NexusUi.rowTitle(this@CoachSettingsActivity, "지난번에 앱이 종료됐어요"))
-            addView(NexusUi.metaLabel(this@CoachSettingsActivity, "아래 줄이 원인입니다 · 이 줄을 그대로 보내 주시면 바로 고칠 수 있어요"))
-            addView(BusTheme.gap(this@CoachSettingsActivity, 8))
-            val line = NexusUi.statusLine(this@CoachSettingsActivity).apply { text = crash }
-            addView(line)
-            addView(BusTheme.gap(this@CoachSettingsActivity, 8))
-            addView(
-                NexusUi.outlinePillButton(this@CoachSettingsActivity, "기록 지우기").apply {
-                    setOnClickListener {
-                        safely("기록 지우기") {
-                            store.clearCrash()
-                            visibility = View.GONE
-                        }
+        val card = NexusUi.card(this).apply { orientation = LinearLayout.VERTICAL }
+        card.addView(NexusUi.rowTitle(this, "지난번에 앱이 종료됐어요"))
+        card.addView(NexusUi.metaLabel(this, "아래 줄이 원인입니다 · 이 줄을 그대로 보내 주시면 바로 고칠 수 있어요"))
+        card.addView(BusTheme.gap(this, 8))
+        card.addView(NexusUi.statusLine(this).apply { text = crash })
+        card.addView(BusTheme.gap(this, 8))
+        card.addView(
+            NexusUi.outlinePillButton(this, "기록 지우기").apply {
+                setOnClickListener {
+                    safely("기록 지우기") {
+                        store.clearCrash()
+                        card.visibility = View.GONE
                     }
-                },
-                NexusUi.block(),
-            )
-            crashCardView = this
-        }
+                }
+            },
+            NexusUi.block(),
+        )
+        return card
     }
 
     private fun keyCard(): LinearLayout = NexusUi.card(this).apply {
