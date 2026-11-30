@@ -831,6 +831,9 @@ class CoachSettingsActivity : Activity() {
             openMicPermission()
             return@safely
         }
+        // One microphone, one owner: a recording this screen still holds is dropped
+        // before the service takes the microphone over.
+        cancelPhoneListening()
         askNotificationPermission()
         val started = PocketMicService.start(this)
         report(

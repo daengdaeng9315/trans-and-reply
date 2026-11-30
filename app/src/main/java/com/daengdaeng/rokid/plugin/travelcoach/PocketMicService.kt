@@ -95,6 +95,12 @@ class PocketMicService : Service() {
             CoachRuntime.setStatus("이미 폰 마이크로 듣고 있어요")
             return@safely
         }
+        // A listen already running elsewhere (the glasses mic, or the settings screen
+        // holding the microphone) is not opened a second time.
+        if (recorder == null && CoachRuntime.state().listening) {
+            CoachRuntime.setStatus("이미 듣고 있어요 · 말이 끝나면 번역합니다")
+            return@safely
+        }
         if (!PhoneAudioRecorder.hasPermission(this)) {
             CoachRuntime.setMicPermissionNeeded(true)
             CoachRuntime.nothingHeard(PhoneAudioRecorder.MESSAGE_PERMISSION)
