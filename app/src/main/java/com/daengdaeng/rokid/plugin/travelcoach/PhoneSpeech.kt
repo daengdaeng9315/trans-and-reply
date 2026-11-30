@@ -12,6 +12,20 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 
 /**
+ * Why one listen ended without a sentence.
+ *
+ * [blockedByBackground] is the case that matters on Android 14+: the microphone
+ * grant is there, but the OS will not let an app that is not on screen open the
+ * microphone. That is not a setting the wearer can fix once and forget, so the
+ * glasses have to say what to do next instead of leaving "듣는 중" on screen.
+ */
+data class PhoneSpeechFailure(
+    val message: String,
+    val blockedByBackground: Boolean = false,
+    val permissionMissing: Boolean = false,
+)
+
+/**
  * The phone's own microphone, heard through Android's [SpeechRecognizer].
  *
  * The glasses mic is aimed at the wearer's mouth, so it only picks up the
@@ -29,7 +43,7 @@ class PhoneSpeechSession(
     private val onReady: () -> Unit,
     private val onPartial: (String) -> Unit,
     private val onFinal: (String) -> Unit,
-    private val onFailed: (String) -> Unit,
+    private val onFailed: (PhoneSpeechFailure) -> Unit,
     private val onEndOfSpeech: () -> Unit = {},
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -54,20 +68,30 @@ class PhoneSpeechSession(
         // stopped or destroyed never listens again.
         if (!hasPermission(appContext)) {
             active = false
-            onFailed(MESSAGE_PERMISSION)
+            onFailed(PhoneSpeechFailure(MESSAGE_PERMISSION, permissionMissing = true))
             return
         }
         val engine = recognizer ?: createRecognizer()
         if (engine == null) {
             active = false
-            onFailed(MESSAGE_UNAVAILABLE)
+            onFailed(PhoneSpeechFailure(MESSAGE_UNAVAILABLE))
             return
         }
         val intent = intentFor(language, appContext.packageName)
         active = true
-        runCatching { engine.startListening(intent) }.onFailure {
+        runCatching { engine.startListening(intent) }.onFailure { error ->
+            // The recognizer refuses with a SecurityException when the OS holds the
+            // microphone back from a background app; that is the screen-on case,
+            // not a missing grant, so do not send the wearer to the permission page.
             active = false
-            onFailed(MESSAGE_UNAVAILABLE)
+            destroyRecognizer()
+            onFailed(
+                if (error is SecurityException) {
+                    PhoneSpeechFailure(MESSAGE_BLOCKED, blockedByBackground = true)
+                } else {
+                    PhoneSpeechFailure(MESSAGE_UNAVAILABLE)
+                },
+            )
         }
     }
 
@@ -164,7 +188,7 @@ class PhoneSpeechSession(
             }
             active = false
             destroyRecognizer()
-            onFailed(messageFor(error))
+            onFailed(failureFor(error))
         }
 
         override fun onResults(results: Bundle?) {
@@ -172,7 +196,11 @@ class PhoneSpeechSession(
             active = false
             val text = bestText(results)
             destroyRecognizer()
-            if (text.isBlank()) onFailed(MESSAGE_NOTHING) else onFinal(text)
+            if (text.isBlank()) {
+                onFailed(PhoneSpeechFailure(MESSAGE_NOTHING))
+            } else {
+                onFinal(text)
+            }
         }
 
         override fun onPartialResults(partialResults: Bundle?) {
@@ -190,29 +218,45 @@ class PhoneSpeechSession(
             ?.firstOrNull { it.isNotEmpty() }
             .orEmpty()
 
-    private fun messageFor(error: Int): String = when (error) {
+    /**
+     * Android reports a background microphone block and a refused grant the same
+     * way, so the current grant decides which of the two the wearer is actually
+     * looking at.
+     */
+    private fun failureFor(error: Int): PhoneSpeechFailure = when (error) {
         SpeechRecognizer.ERROR_NO_MATCH,
         SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
-        -> MESSAGE_NOTHING
-        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> MESSAGE_PERMISSION
-        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "다른 앱이 마이크를 쓰고 있어요"
-        SpeechRecognizer.ERROR_AUDIO -> "마이크를 열 수 없어요"
+        -> PhoneSpeechFailure(MESSAGE_NOTHING)
+        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+            if (hasPermission(appContext)) {
+                PhoneSpeechFailure(MESSAGE_BLOCKED, blockedByBackground = true)
+            } else {
+                PhoneSpeechFailure(MESSAGE_PERMISSION, permissionMissing = true)
+            }
+        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> PhoneSpeechFailure("다른 앱이 마이크를 쓰고 있어요")
+        SpeechRecognizer.ERROR_AUDIO ->
+            PhoneSpeechFailure(MESSAGE_BLOCKED, blockedByBackground = true)
         SpeechRecognizer.ERROR_NETWORK,
         SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
         SpeechRecognizer.ERROR_SERVER,
         SpeechRecognizer.ERROR_SERVER_DISCONNECTED,
-        -> "음성 인식 서버에 연결하지 못했어요 · 인터넷을 확인해 주세요"
-        SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> "잠깐 뒤에 다시 눌러 주세요"
+        -> PhoneSpeechFailure("음성 인식 서버에 연결하지 못했어요 · 인터넷을 확인해 주세요")
+        SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> PhoneSpeechFailure("잠깐 뒤에 다시 눌러 주세요")
         SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
         SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE,
-        -> "이 폰에 ${language.sayWord} 음성 인식이 없어요 · 폰 설정에서 음성 인식 언어를 추가해 주세요"
-        SpeechRecognizer.ERROR_CLIENT -> "음성 인식을 다시 시작해 주세요"
-        else -> "음성 인식 오류($error)"
+        -> PhoneSpeechFailure("이 폰에 ${language.sayWord} 음성 인식이 없어요 · 폰 설정에서 음성 인식 언어를 추가해 주세요")
+        SpeechRecognizer.ERROR_CLIENT -> PhoneSpeechFailure("음성 인식을 다시 시작해 주세요")
+        else -> PhoneSpeechFailure("음성 인식 오류($error)")
     }
 
     companion object {
         const val MESSAGE_PERMISSION = "폰 설정에서 마이크 권한을 먼저 허용해 주세요"
         const val MESSAGE_NOTHING = "아무 말도 들리지 않았어요"
+
+        /** Android 14+ while-in-use rule: the microphone needs the app on screen. */
+        const val MESSAGE_BLOCKED =
+            "폰 화면을 켜고 다시 누르거나, 폰 설정에서 '안경 마이크'로 바꿔 주세요"
+
         private const val MESSAGE_UNAVAILABLE = "이 폰에서 음성 인식을 시작하지 못했어요"
 
         private val SOFT_ERRORS = setOf(

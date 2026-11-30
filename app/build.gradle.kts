@@ -17,13 +17,19 @@ android {
         applicationId = "com.daengdaeng.rokid.plugin.travelcoach"
         minSdk = 30
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.1.2"
+        versionCode = 4
+        versionName = "0.1.3"
     }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
+    }
+
+    testOptions {
+        // Page and state builders touch no Android API, but the mockable android.jar
+        // must not throw on the few stubs they could reach.
+        unitTests.isReturnDefaultValues = true
     }
 
     signingConfigs {
@@ -55,4 +61,7 @@ android {
 
 dependencies {
     implementation("com.github.Anezium.Rokid-Nexus:bus-client:sdk-v0.28.0")
+    testImplementation("junit:junit:4.13.2")
+    // The real org.json, so the JVM tests can build the same payloads the device does.
+    testImplementation("org.json:json:20240303")
 }

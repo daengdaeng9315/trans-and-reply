@@ -156,4 +156,10 @@ data class CoachState(
     val status: String,
     /** True once a listen attempt found no RECORD_AUDIO grant, so the phone screen can lead with it. */
     val micPermissionNeeded: Boolean = false,
+    /**
+     * True when the last phone-mic listen was refused by the OS because the app
+     * was not on screen (Android 14+). The glasses then offer the glasses mic in
+     * one press instead of sending the wearer into the phone's settings.
+     */
+    val phoneMicBlocked: Boolean = false,
 )

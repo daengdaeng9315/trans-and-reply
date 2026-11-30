@@ -1,0 +1,195 @@
+package com.daengdaeng.rokid.plugin.travelcoach
+
+import com.anezium.rokidbus.client.plugin.NexusPage
+import com.anezium.rokidbus.shared.PageBody
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * The parts of v0.1.3 that can be checked without a phone: the page that the
+ * glasses ask for, the one-press way out when the OS refuses the phone
+ * microphone, and the JSON that goes over the wire.
+ */
+class CoachLogicTest {
+    private fun reply(text: String) = CoachReply(text = text, pronunciation = "발음", korean = "뜻")
+
+    private fun result(replies: List<CoachReply> = listOf(reply("はい"), reply("いいえ"), reply("いくらですか"))): CoachResult =
+        CoachResult(
+            language = CoachLanguage.JAPANESE,
+            original = "これ、いくらですか？",
+            translation = "이거 얼마예요?",
+            context = "가격을 묻고 있어요",
+            replies = replies,
+            tip = "손가락으로 가리키면 좋아요",
+            createdAt = 0L,
+        )
+
+    private fun state(
+        micSource: CoachMicSource = CoachMicSource.PHONE,
+        listening: Boolean = false,
+        phoneMicBlocked: Boolean = false,
+        micPermissionNeeded: Boolean = false,
+        result: CoachResult? = null,
+    ) = CoachState(
+        result = result,
+        language = CoachLanguage.JAPANESE,
+        micSource = micSource,
+        listening = listening,
+        busy = false,
+        status = "",
+        micPermissionNeeded = micPermissionNeeded,
+        phoneMicBlocked = phoneMicBlocked,
+    )
+
+    // ---- settings values ---------------------------------------------------
+
+    @Test
+    fun `language falls back to japanese and keeps its speech tag`() {
+        assertEquals(CoachLanguage.JAPANESE, CoachLanguage.fromCode(null))
+        assertEquals(CoachLanguage.JAPANESE, CoachLanguage.fromCode("ko"))
+        assertEquals(CoachLanguage.ENGLISH, CoachLanguage.fromCode("en"))
+        assertEquals("ja-JP", CoachLanguage.JAPANESE.speechTag)
+        assertEquals("en-US", CoachLanguage.ENGLISH.speechTag)
+    }
+
+    @Test
+    fun `mic source defaults to the phone and round-trips its id`() {
+        assertEquals(CoachMicSource.PHONE, CoachMicSource.fromId(null))
+        assertEquals(CoachMicSource.PHONE, CoachMicSource.fromId("phone"))
+        assertEquals(CoachMicSource.GLASSES, CoachMicSource.fromId("glasses"))
+        assertEquals(CoachMicSource.GLASSES, CoachMicSource.fromId(CoachMicSource.GLASSES.id))
+    }
+
+    // ---- page --------------------------------------------------------------
+
+    @Test
+    fun `a fresh page offers listen and nothing else to answer with`() {
+        val page = CoachPages.page(state(), revision = 7) as NexusPage.Content
+        assertEquals(7L, page.revision)
+        assertTrue(page.live)
+        val rows = (page.body as PageBody.Summary).items
+        assertEquals(listOf("listen"), rows.map { it.id })
+        assertEquals(listOf(CoachPages.ACTION_LISTEN), page.actions.map { it.id })
+    }
+
+    @Test
+    fun `a refused phone mic adds the glasses-mic row and action`() {
+        val page = CoachPages.page(state(phoneMicBlocked = true), revision = 8) as NexusPage.Content
+        val rows = (page.body as PageBody.Summary).items
+        assertEquals(listOf("listen", "listen_glasses"), rows.map { it.id })
+        assertTrue(page.actions.any { it.id == CoachPages.ACTION_LISTEN_GLASSES })
+        // The page says what to do instead of leaving the wearer with a silent listen.
+        assertTrue((page.body as PageBody.Summary).text.orEmpty().contains("안경 마이크"))
+    }
+
+    @Test
+    fun `listening replaces listen with stop`() {
+        val page = CoachPages.page(state(listening = true), revision = 9) as NexusPage.Content
+        assertEquals(listOf(CoachPages.ACTION_STOP), page.actions.map { it.id })
+        assertFalse(page.actions.any { it.id == CoachPages.ACTION_LISTEN_GLASSES })
+    }
+
+    @Test
+    fun `glasses mic never shows the phone-mic way out`() {
+        val page = CoachPages.page(
+            state(micSource = CoachMicSource.GLASSES, phoneMicBlocked = true),
+            revision = 10,
+        ) as NexusPage.Content
+        val rows = (page.body as PageBody.Summary).items
+        assertEquals(listOf("listen"), rows.map { it.id })
+    }
+
+    @Test
+    fun `a result adds one row per reply, pronunciation and meaning included`() {
+        val page = CoachPages.page(state(result = result()), revision = 11) as NexusPage.Content
+        val rows = (page.body as PageBody.Summary).items
+        assertEquals(listOf("listen", "r0", "r1", "r2", "hud"), rows.map { it.id })
+        assertTrue(rows[1].sub.orEmpty().contains("발음"))
+        assertTrue(rows[1].sub.orEmpty().contains("뜻"))
+        assertEquals("이거 얼마예요?", (page.body as PageBody.Summary).primary)
+        assertEquals("これ、いくらですか？", (page.body as PageBody.Summary).secondary)
+    }
+
+    @Test
+    fun `the fallback page never reports the page as unavailable`() {
+        val page = CoachPages.fallbackPage(revision = 42, reason = "IllegalStateException")
+        assertTrue(page is NexusPage.Content)
+        val content = page as NexusPage.Content
+        assertEquals(42L, content.revision)
+        assertEquals("여행 코치", content.title)
+        assertTrue((content.body as PageBody.Summary).text.orEmpty().contains("다시 열"))
+        assertFalse(content.live)
+    }
+
+    @Test
+    fun `say action ids round-trip and reject anything else`() {
+        assertEquals(0, CoachPages.sayIndex(CoachPages.sayAction(0)))
+        assertEquals(2, CoachPages.sayIndex(CoachPages.sayAction(2)))
+        assertNull(CoachPages.sayIndex("listen"))
+        assertNull(CoachPages.sayIndex("say:-1"))
+        assertNull(CoachPages.sayIndex("say:x"))
+    }
+
+    @Test
+    fun `clip keeps short text and shortens long text with an ellipsis`() {
+        assertEquals("짧은 말", CoachPages.clip("짧은 말", 10))
+        val clipped = CoachPages.clip("가".repeat(20), 10)
+        assertEquals(10, clipped.length)
+        assertTrue(clipped.endsWith("…"))
+    }
+
+    // ---- HUD ---------------------------------------------------------------
+
+    @Test
+    fun `hud names the glasses mic once the phone mic was refused`() {
+        val data = CoachInk.data(state(phoneMicBlocked = true))
+        assertEquals("듣기 · 안경 마이크", data.getString("mic"))
+        assertTrue(data.getString("st").contains("안경 마이크"))
+    }
+
+    @Test
+    fun `hud shows the translation and one entry per reply`() {
+        val data = CoachInk.data(state(result = result()))
+        assertEquals("이거 얼마예요?", data.getString("tr"))
+        assertEquals(3, data.getJSONArray("replies").length())
+        assertFalse(data.getBoolean("empty"))
+    }
+
+    // ---- stored result -----------------------------------------------------
+
+    @Test
+    fun `a result round-trips through json`() {
+        val original = result()
+        val parsed = CoachResult.fromJsonString(original.toJsonString())
+        assertNotNull(parsed)
+        assertEquals(original.translation, parsed!!.translation)
+        assertEquals(original.replies.map { it.text }, parsed.replies.map { it.text })
+        assertEquals(CoachLanguage.JAPANESE, parsed.language)
+    }
+
+    @Test
+    fun `a result with neither original nor translation is rejected`() {
+        assertNull(CoachResult.fromJson(JSONObject().put("translation", "").put("original", "")))
+        assertNull(CoachResult.fromJsonString("not json"))
+        assertNull(CoachResult.fromJsonString(null))
+    }
+
+    @Test
+    fun `more than three replies are cut to three`() {
+        val replies = JSONArray()
+        repeat(5) { index -> replies.put(JSONObject().put("text", "대답 $index")) }
+        val parsed = CoachResult.fromJson(
+            JSONObject()
+                .put("translation", "번역")
+                .put("replies", replies),
+        )
+        assertNotNull(parsed)
+        assertEquals(CoachResult.MAX_REPLIES, parsed!!.replies.size)
+    }
+}

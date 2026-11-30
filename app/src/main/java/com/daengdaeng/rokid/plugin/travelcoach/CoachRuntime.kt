@@ -29,6 +29,7 @@ object CoachRuntime {
     private var busy = false
     private var status = ""
     private var micPermissionNeeded = false
+    private var phoneMicBlocked = false
 
     fun init(context: Context) {
         if (ready) return
@@ -50,6 +51,7 @@ object CoachRuntime {
             busy = busy,
             status = status,
             micPermissionNeeded = micPermissionNeeded,
+            phoneMicBlocked = phoneMicBlocked,
         )
     }
 
@@ -90,6 +92,18 @@ object CoachRuntime {
         ensureReady()
         if (micPermissionNeeded == value) return
         micPermissionNeeded = value
+        emit()
+    }
+
+    /**
+     * Remembers that the OS refused the phone microphone because the app was not
+     * on screen, so the glasses can offer the glasses mic as one press instead of
+     * repeating a listen that will be refused again.
+     */
+    fun setPhoneMicBlocked(value: Boolean) {
+        ensureReady()
+        if (phoneMicBlocked == value) return
+        phoneMicBlocked = value
         emit()
     }
 

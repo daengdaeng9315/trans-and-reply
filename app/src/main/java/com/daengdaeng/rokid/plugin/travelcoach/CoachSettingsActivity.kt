@@ -4,13 +4,17 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Typeface
+import android.graphics.drawable.StateListDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.text.InputType
+import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -34,13 +38,14 @@ class CoachSettingsActivity : Activity() {
     private var testField: EditText? = null
     private var statusView: TextView? = null
     private var previewView: TextView? = null
-    private var languageTitle: TextView? = null
-    private var languageSub: TextView? = null
+    private var japaneseOption: Button? = null
+    private var englishOption: Button? = null
     private var modelTitle: TextView? = null
     private var modelSub: TextView? = null
+    private var micOptionPhone: Button? = null
+    private var micOptionGlasses: Button? = null
     private var micButton: Button? = null
     private var keyNote: TextView? = null
-    private var micTitle: TextView? = null
     private var micSub: TextView? = null
     private var micPermTitle: TextView? = null
     private var micPermSub: TextView? = null
@@ -54,6 +59,9 @@ class CoachSettingsActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // The phone mic lives only while this screen is up (Android 14 while-in-use
+        // rule), so keep the screen on while the wearer tests a listen here.
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         CoachRuntime.init(this)
         store = CoachRuntime.settings
         buildUi()
@@ -61,6 +69,8 @@ class CoachSettingsActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        // The wearer is now looking at the phone, so a phone-mic listen can work again.
+        CoachRuntime.setPhoneMicBlocked(false)
         CoachRuntime.addListener(stateListener)
     }
 
@@ -186,8 +196,8 @@ class CoachSettingsActivity : Activity() {
             addView(
                 NexusUi.cardBody(
                     this@CoachSettingsActivity,
-                    "폰 마이크로 들을 때는 안드로이드 백그라운드 마이크 제한을 피하려고 이 플러그인 서비스가 " +
-                        "'마이크' 포그라운드 유형으로 잠시 동안만 동작합니다. 듣기가 끝나면 바로 내려갑니다.",
+                    "폰 마이크로 들을 때는 폰 화면을 켜 두세요. 안드로이드 14 이상은 화면꺼진 폰에서 앱 마이크를 막아서, " +
+                        "그때는 안경에 안내가 뜨고 한 번 더 누르면 안경 마이크로 듣습니다(내 목소리만 들림).",
                 ),
                 NexusUi.block(),
             )
@@ -209,7 +219,7 @@ class CoachSettingsActivity : Activity() {
                     this@CoachSettingsActivity,
                     NexusPluginIcons.drawableFor("globe"),
                     "여행 코치",
-                    "로키드 안경 번역 · 대답 추천 · v0.1.2",
+                    "로키드 안경 번역 · 대답 추천 · v0.1.3",
                 ),
                 NexusUi.block(),
             )
@@ -258,18 +268,23 @@ class CoachSettingsActivity : Activity() {
         keyField?.hint = "AIza... (비워 두면 저장된 키를 그대로 씁니다)"
     }
 
-    private fun languageCard(): LinearLayout = NexusUi.pressableCard(this).apply {
+    /** Two named options rather than a toggle: the wearer always sees which one is on. */
+    private fun languageCard(): LinearLayout = NexusUi.card(this).apply {
         orientation = LinearLayout.VERTICAL
-        languageTitle = NexusUi.rowTitle(this@CoachSettingsActivity, store.language.label)
-        languageSub = NexusUi.rowSub(this@CoachSettingsActivity, "누르면 일본어 ↔ 영어로 바뀝니다")
-        addView(languageTitle)
-        addView(languageSub)
-        setOnClickListener {
-            val next = if (store.language == CoachLanguage.JAPANESE) CoachLanguage.ENGLISH else CoachLanguage.JAPANESE
-            store.language = next
-            report("언어: ${next.label}")
-            render(CoachRuntime.state())
+        addView(NexusUi.rowTitle(this@CoachSettingsActivity, "상대방 언어"))
+        addView(NexusUi.rowSub(this@CoachSettingsActivity, "누르면 바로 바뀝니다 · 번역은 항상 한국어로"))
+        addView(BusTheme.gap(this@CoachSettingsActivity, 10))
+        val row = LinearLayout(this@CoachSettingsActivity).apply { orientation = LinearLayout.HORIZONTAL }
+        japaneseOption = NexusUi.outlinePillButton(this@CoachSettingsActivity, "일본어").apply {
+            setOnClickListener { pickLanguage(CoachLanguage.JAPANESE) }
         }
+        englishOption = NexusUi.outlinePillButton(this@CoachSettingsActivity, "영어").apply {
+            setOnClickListener { pickLanguage(CoachLanguage.ENGLISH) }
+        }
+        row.addView(japaneseOption, optionParams())
+        row.addView(optionGap())
+        row.addView(englishOption, optionParams())
+        addView(row, NexusUi.block())
     }
 
     private fun modelCard(): LinearLayout = NexusUi.pressableCard(this).apply {
@@ -286,6 +301,56 @@ class CoachSettingsActivity : Activity() {
             report("모델: $next")
             render(CoachRuntime.state())
         }
+    }
+
+    private fun optionParams(): LinearLayout.LayoutParams =
+        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+
+    private fun optionGap(): View = View(this).apply {
+        layoutParams = LinearLayout.LayoutParams(NexusUi.dp(this@CoachSettingsActivity, 8), 1)
+    }
+
+    /** The selected option is a filled pill; the unselected one keeps the outline. */
+    private fun renderChoice(button: Button?, selected: Boolean) {
+        val target = button ?: return
+        target.setTextColor(if (selected) NexusUi.ON_ACCENT else NexusUi.GREEN)
+        target.typeface = Typeface.MONOSPACE
+        target.background = if (selected) {
+            StateListDrawable().apply {
+                addState(
+                    intArrayOf(android.R.attr.state_pressed),
+                    NexusUi.rounded(this@CoachSettingsActivity, NexusUi.GREEN_DIM, 24),
+                )
+                addState(intArrayOf(), NexusUi.rounded(this@CoachSettingsActivity, NexusUi.GREEN, 24))
+            }
+        } else {
+            StateListDrawable().apply {
+                addState(
+                    intArrayOf(android.R.attr.state_pressed),
+                    NexusUi.bordered(
+                        this@CoachSettingsActivity,
+                        NexusUi.alpha(NexusUi.GREEN, 0x18),
+                        NexusUi.alpha(NexusUi.GREEN, 0x60),
+                        14,
+                    ),
+                )
+                addState(
+                    intArrayOf(),
+                    NexusUi.bordered(
+                        this@CoachSettingsActivity,
+                        NexusUi.alpha(NexusUi.GREEN, 0x0A),
+                        NexusUi.alpha(NexusUi.GREEN, 0x38),
+                        14,
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun pickLanguage(language: CoachLanguage) {
+        store.language = language
+        report("상대방 언어: ${language.label}")
+        render(CoachRuntime.state())
     }
 
     private fun hintCard(): LinearLayout = NexusUi.card(this).apply {
@@ -311,23 +376,34 @@ class CoachSettingsActivity : Activity() {
 
     /**
      * "듣기" listens from the phone by default: the glasses mic sits at the
-     * wearer's mouth and cannot hear the other person.
+     * wearer's mouth and cannot hear the other person. Two named options, so the
+     * wearer never has to guess which microphone is live.
      */
-    private fun micCard(): LinearLayout = NexusUi.pressableCard(this).apply {
+    private fun micCard(): LinearLayout = NexusUi.card(this).apply {
         orientation = LinearLayout.VERTICAL
-        micTitle = NexusUi.rowTitle(this@CoachSettingsActivity, store.micSource.label)
-        micSub = NexusUi.rowSub(this@CoachSettingsActivity, "누르면 폰 마이크 ↔ 안경 마이크로 바뀝니다")
-        addView(micTitle)
+        addView(NexusUi.rowTitle(this@CoachSettingsActivity, "들을 마이크"))
+        micSub = NexusUi.rowSub(this@CoachSettingsActivity, store.micSource.detail)
         addView(micSub)
-        setOnClickListener {
-            store.micSource = if (store.micSource == CoachMicSource.PHONE) {
-                CoachMicSource.GLASSES
-            } else {
-                CoachMicSource.PHONE
-            }
-            report("마이크: ${store.micSource.label}")
-            render(CoachRuntime.state())
+        addView(BusTheme.gap(this@CoachSettingsActivity, 10))
+        val row = LinearLayout(this@CoachSettingsActivity).apply { orientation = LinearLayout.HORIZONTAL }
+        micOptionPhone = NexusUi.outlinePillButton(this@CoachSettingsActivity, "폰 마이크").apply {
+            setOnClickListener { pickMicSource(CoachMicSource.PHONE) }
         }
+        micOptionGlasses = NexusUi.outlinePillButton(this@CoachSettingsActivity, "안경 마이크").apply {
+            setOnClickListener { pickMicSource(CoachMicSource.GLASSES) }
+        }
+        row.addView(micOptionPhone, optionParams())
+        row.addView(optionGap())
+        row.addView(micOptionGlasses, optionParams())
+        addView(row, NexusUi.block())
+    }
+
+    private fun pickMicSource(source: CoachMicSource) {
+        store.micSource = source
+        // A source the wearer just chose has not been refused yet.
+        CoachRuntime.setPhoneMicBlocked(false)
+        report("마이크: ${source.label}")
+        render(CoachRuntime.state())
     }
 
     private fun micPermissionCard(): LinearLayout = NexusUi.card(this).apply {
@@ -372,17 +448,23 @@ class CoachSettingsActivity : Activity() {
         } else {
             "아직 키가 없습니다"
         }
-        languageTitle?.text = state.language.label
+        renderChoice(japaneseOption, store.language == CoachLanguage.JAPANESE)
+        renderChoice(englishOption, store.language == CoachLanguage.ENGLISH)
+        renderChoice(micOptionPhone, state.micSource == CoachMicSource.PHONE)
+        renderChoice(micOptionGlasses, state.micSource == CoachMicSource.GLASSES)
         modelTitle?.text = store.model
         modelSub?.text = "누르면 다음 모델로 · 무료 티어: flash-lite 권장"
-        micTitle?.text = state.micSource.label
-        micSub?.text = state.micSource.detail
+        micSub?.text = if (state.phoneMicBlocked && state.micSource == CoachMicSource.PHONE) {
+            "폰 화면을 끈 상태에서는 폰 마이크가 막힙니다 · 안경 마이크로 바꾸면 바로 인식돼요"
+        } else {
+            state.micSource.detail
+        }
         val micGranted = PhoneSpeechSession.hasPermission(this)
         micPermTitle?.text = if (micGranted) "폰 마이크 권한 · 허용됨" else "폰 마이크 권한 · 아직 없음"
         micPermSub?.text = when {
-            micGranted -> "안경에서 '듣기'를 누르면 폰이 주위 소리를 들을 준비가 됐어요"
-            state.micPermissionNeeded -> "폰 설정에서 마이크 권한을 먼저 허용해 주세요 — 아래 버튼으로 바로 열 수 있어요"
-            else -> "폰 마이크로 들으려면 마이크 권한이 필요합니다"
+            !micGranted -> "폰 마이크로 들으려면 마이크 권한이 필요합니다 — 아래 버튼으로 바로 열 수 있어요"
+            state.phoneMicBlocked -> "권한은 있지만 폰 화면이 꺼져 있으면 폰 마이크가 열리지 않습니다 · 이 화면을 켜 둔 채로 테스트해 보세요"
+            else -> "이 화면에서 '폰 마이크로 미리 듣기'를 눌러 바로 테스트해 보세요"
         }
         micPermButton?.text = if (micGranted) "앱 설정 열기" else "마이크 권한 허용"
         micButton?.text = if (phoneListening) "듣기 중지" else "폰 마이크로 미리 듣기"
@@ -450,6 +532,7 @@ class CoachSettingsActivity : Activity() {
             language = store.language,
             onReady = {
                 phoneListening = true
+                CoachRuntime.setPhoneMicBlocked(false)
                 report("듣는 중…")
             },
             onPartial = { text -> report("듣는 중… $text") },
@@ -460,10 +543,12 @@ class CoachSettingsActivity : Activity() {
                 CoachRuntime.submit(text)
                 render(CoachRuntime.state())
             },
-            onFailed = { message ->
+            onFailed = { failure ->
                 phoneSpeech = null
                 phoneListening = false
-                report(message)
+                CoachRuntime.setMicPermissionNeeded(failure.permissionMissing)
+                CoachRuntime.setPhoneMicBlocked(failure.blockedByBackground)
+                report(failure.message + if (failure.blockedByBackground) " (이 화면을 켜 둔 채로 다시 누르면 바로 됩니다)" else "")
                 render(CoachRuntime.state())
             },
             onEndOfSpeech = { report("알아듣는 중…") },

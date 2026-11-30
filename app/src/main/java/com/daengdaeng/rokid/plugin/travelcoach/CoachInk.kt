@@ -203,9 +203,25 @@ object CoachInk {
                     .put("k", reply.korean),
             )
         }
+        // Once the OS has refused the phone mic, the button names the ear that still
+        // opens: the next press really listens with the glasses mic.
+        val mic = when {
+            state.listening -> "멈추기 · " + state.micSource.shortLabel
+            state.micSource == CoachMicSource.PHONE && state.phoneMicBlocked -> "듣기 · 안경 마이크"
+            else -> "듣기 · " + state.micSource.shortLabel
+        }
+        val status = buildString {
+            if (state.micSource == CoachMicSource.PHONE && state.phoneMicBlocked && !state.listening) {
+                append(PhoneSpeechSession.MESSAGE_BLOCKED)
+            }
+            if (state.status.isNotBlank()) {
+                if (isNotEmpty()) append(" · ")
+                append(state.status)
+            }
+        }
         return JSONObject()
-            .put("mic", (if (state.listening) "멈추기 · " else "듣기 · ") + state.micSource.shortLabel)
-            .put("st", clip(state.status, 60))
+            .put("mic", mic)
+            .put("st", clip(status, 60))
             .put("tr", result?.translation.orEmpty().ifBlank { "듣기를 눌러 보세요" })
             .put("src", result?.original.orEmpty())
             .put("ctx", result?.context.orEmpty().ifBlank { result?.tip.orEmpty() })

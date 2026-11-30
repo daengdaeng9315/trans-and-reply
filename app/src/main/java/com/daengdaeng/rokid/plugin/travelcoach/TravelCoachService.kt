@@ -1,6 +1,5 @@
 package com.daengdaeng.rokid.plugin.travelcoach
 
-import android.content.pm.ServiceInfo
 import android.os.Handler
 import android.os.Looper
 import android.view.KeyEvent
@@ -82,30 +81,47 @@ class TravelCoachService : NexusPluginService() {
     // ---- pages -------------------------------------------------------------
 
     override fun onNexusPageRequest(request: NexusPageRequest): NexusPage {
-        CoachRuntime.init(this)
         if (request.pageId != CoachPages.MAIN) return NexusPage.Unavailable
-        lastPageRequest = request
-        pageRevision = maxOf(pageRevision, request.minimumRevision ?: 0L) + 1
-        return CoachPages.page(CoachRuntime.state(), pageRevision)
+        // Nothing in building our own page may end as `Unavailable`: the glasses
+        // draw that as "The plugin cannot show this page now", which tells the
+        // wearer nothing and looks like the plugin is broken.
+        return runCatching {
+            CoachRuntime.init(this)
+            lastPageRequest = request
+            pageRevision = maxOf(pageRevision, request.minimumRevision ?: 0L) + 1
+            CoachPages.page(CoachRuntime.state(), pageRevision)
+        }.getOrElse { error ->
+            pageRevision = maxOf(pageRevision + 1, (request.minimumRevision ?: 0L) + 1)
+            CoachPages.fallbackPage(pageRevision, error.javaClass.simpleName)
+        }
     }
 
     override fun onNexusPageAction(action: NexusPageAction): NexusPageResult {
         if (action.pageId != CoachPages.MAIN) return NexusPageResult.rejected()
-        return when (action.actionId) {
-            CoachPages.ACTION_LISTEN -> {
-                startListening()
-                NexusPageResult.done("듣는 중")
+        return runCatching {
+            when (action.actionId) {
+                CoachPages.ACTION_LISTEN -> {
+                    startListening()
+                    NexusPageResult.done("듣는 중")
+                }
+                CoachPages.ACTION_LISTEN_GLASSES -> {
+                    startGlassesListening("안경 마이크로 듣는 중… · 내 목소리만 들려요")
+                    NexusPageResult.done("듣는 중")
+                }
+                CoachPages.ACTION_STOP -> {
+                    stopListening()
+                    NexusPageResult.done("멈췄어요")
+                }
+                CoachPages.ACTION_HUD -> NexusPageResult.done()
+                else -> {
+                    val index = CoachPages.sayIndex(action.actionId) ?: return NexusPageResult.rejected()
+                    speak(index)
+                    NexusPageResult.done()
+                }
             }
-            CoachPages.ACTION_STOP -> {
-                stopListening()
-                NexusPageResult.done("멈췄어요")
-            }
-            CoachPages.ACTION_HUD -> NexusPageResult.done()
-            else -> {
-                val index = CoachPages.sayIndex(action.actionId) ?: return NexusPageResult.rejected()
-                speak(index)
-                NexusPageResult.done()
-            }
+        }.getOrElse {
+            CoachRuntime.setStatus("방금 누른 동작을 하지 못했어요 · 다시 눌러 주세요")
+            NexusPageResult.done("다시 시도")
         }
     }
 
@@ -142,7 +158,6 @@ class TravelCoachService : NexusPluginService() {
         speech = null
         phoneSpeech?.destroy()
         phoneSpeech = null
-        releaseNexusOngoingWork()
         CoachRuntime.setListening(false, "")
         tts?.close()
         tts = null
@@ -318,17 +333,29 @@ class TravelCoachService : NexusPluginService() {
      */
     private fun startListening() {
         if (speech != null || phoneSpeech != null) return
-        if (CoachRuntime.settings.micSource == CoachMicSource.PHONE) {
-            startPhoneListening()
-        } else {
-            startGlassesListening()
+        CoachRuntime.setMicPermissionNeeded(false)
+        val settings = CoachRuntime.settings
+        when {
+            settings.micSource == CoachMicSource.GLASSES -> startGlassesListening()
+            CoachRuntime.state().phoneMicBlocked -> {
+                // The phone mic was just refused by the OS, so the glasses mic is the
+                // ear that still opens. Not silent: the status says which one hears.
+                startGlassesListening("안경 마이크로 듣는 중… · 폰 마이크가 막혀 대신 듣습니다")
+            }
+            else -> startPhoneListening()
         }
     }
 
     /**
-     * The phone listens around the wearer while the plugin is not the visible app,
-     * so the session notification is promoted with the microphone foreground type
-     * first (Android 11+); the hold is released the moment the utterance ends.
+     * The phone's own microphone, through Android's [SpeechRecognizer].
+     *
+     * The plugin service deliberately never promotes itself to a microphone
+     * foreground type. On Android 14+ the OS refuses that promotion for a service
+     * running without the app on screen; the refused promotion used to take the
+     * whole service down with it, and the Nexus page broker then answered every
+     * page request with "The plugin cannot show this page now". The microphone is
+     * therefore used only while the OS allows it — the phone screen on — and a
+     * refusal is reported on the glasses with the way out (see [PhoneSpeechSession]).
      */
     private fun startPhoneListening() {
         if (!PhoneSpeechSession.hasPermission(this)) {
@@ -337,19 +364,14 @@ class TravelCoachService : NexusPluginService() {
             return
         }
         CoachRuntime.setMicPermissionNeeded(false)
-        // If the OS refuses the microphone foreground type, the recognizer will
-        // usually fail next; say so instead of leaving the wearer with a silent
-        // "듣는 중" that never turns into a translation.
-        var foregroundRefused = false
-        promoteNexusSessionForeground(ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) {
-            foregroundRefused = true
-        }
-        holdNexusOngoingWork(ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
         val language = CoachRuntime.settings.language
         val session = PhoneSpeechSession(
             context = this,
             language = language,
-            onReady = { CoachRuntime.setListening(true, "듣는 중… 말이 끝나면 번역합니다") },
+            onReady = {
+                CoachRuntime.setPhoneMicBlocked(false)
+                CoachRuntime.setListening(true, "듣는 중… 말이 끝나면 번역합니다")
+            },
             onPartial = { text ->
                 if (text.isNotBlank()) CoachRuntime.setStatus("듣는 중… " + CoachPages.clip(text, 30))
             },
@@ -362,12 +384,11 @@ class TravelCoachService : NexusPluginService() {
                     CoachRuntime.setStatus(PhoneSpeechSession.MESSAGE_NOTHING)
                 }
             },
-            onFailed = { message ->
+            onFailed = { failure ->
                 finishPhoneListening()
-                CoachRuntime.setListening(
-                    false,
-                    if (foregroundRefused) "$message · 폰 화면을 켜 둔 채로 다시 눌러 주세요" else message,
-                )
+                CoachRuntime.setMicPermissionNeeded(failure.permissionMissing)
+                CoachRuntime.setPhoneMicBlocked(failure.blockedByBackground)
+                CoachRuntime.setListening(false, failure.message)
             },
         )
         phoneSpeech = session
@@ -378,15 +399,14 @@ class TravelCoachService : NexusPluginService() {
     private fun finishPhoneListening() {
         phoneSpeech?.destroy()
         phoneSpeech = null
-        releaseNexusOngoingWork()
     }
 
-    private fun startGlassesListening() {
+    private fun startGlassesListening(message: String = "듣는 중… 말이 끝나면 번역합니다") {
         if (speech != null) return
         val language = CoachRuntime.settings.language
         val session = nexusSpeechSession(object : NexusSpeechCallbacks {
             override fun onSpeechStarted(realtime: Boolean) {
-                CoachRuntime.setListening(true, "듣는 중… 말이 끝나면 번역합니다")
+                CoachRuntime.setListening(true, message)
             }
 
             override fun onSpeechState(state: NexusSpeechState) = Unit
@@ -413,7 +433,8 @@ class TravelCoachService : NexusPluginService() {
                     NexusSpeechStopReason.NO_SPEECH -> "아무 말도 들리지 않았어요"
                     NexusSpeechStopReason.DENIED_BUSY -> "다른 앱이 안경 마이크를 쓰고 있어요"
                     NexusSpeechStopReason.DENIED_NO_LINK -> "안경 연결을 확인해 주세요"
-                    NexusSpeechStopReason.DENIED_NOT_READY -> "음성 인식이 아직 준비되지 않았어요"
+                    NexusSpeechStopReason.DENIED_NOT_READY -> "음성 인식이 아직 준비되지 않았어요 · 넥서스 설정 → Speech를 확인해 주세요"
+                    NexusSpeechStopReason.DENIED_START_FAILED -> "안경 음성 인식을 시작하지 못했어요 · 잠시 뒤 다시 눌러 주세요"
                     NexusSpeechStopReason.LINK_LOST -> "안경 연결이 끊겼어요"
                     else -> ""
                 }
@@ -426,7 +447,7 @@ class TravelCoachService : NexusPluginService() {
         }
         speech = session
         when (session.start(language = language.code)) {
-            NexusSdkResult.SENT -> CoachRuntime.setListening(true, "듣는 중…")
+            NexusSdkResult.SENT -> CoachRuntime.setListening(true, message)
             NexusSdkResult.CAPABILITY_NOT_GRANTED -> {
                 speech = null
                 CoachRuntime.setStatus("넥서스 플러그인 접근에서 음성 인식(stt)을 켜 주세요")
@@ -447,7 +468,6 @@ class TravelCoachService : NexusPluginService() {
         if (phone != null) {
             phoneSpeech = null
             phone.cancel()
-            releaseNexusOngoingWork()
         }
         val session = speech
         if (session != null) {

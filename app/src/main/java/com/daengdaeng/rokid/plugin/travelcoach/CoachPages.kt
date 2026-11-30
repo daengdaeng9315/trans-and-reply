@@ -23,13 +23,19 @@ object CoachPages {
     const val ACTION_STOP = "stop"
     const val ACTION_HUD = "hud"
 
+    /**
+     * The one-press way out when the OS refused the phone microphone: listen with
+     * the glasses mic instead, without sending the wearer into the phone's settings.
+     */
+    const val ACTION_LISTEN_GLASSES = "listen-glasses"
+
     private const val SAY_PREFIX = "say:"
 
     fun sayAction(index: Int): String = "$SAY_PREFIX$index"
 
     fun sayIndex(actionId: String): Int? {
         if (!actionId.startsWith(SAY_PREFIX)) return null
-        return actionId.removePrefix(SAY_PREFIX).toIntOrNull()
+        return actionId.removePrefix(SAY_PREFIX).toIntOrNull()?.takeIf { it >= 0 }
     }
 
     fun page(state: CoachState, revision: Long): NexusPage.Content {
@@ -44,10 +50,21 @@ object CoachPages {
                 state.listening -> "말이 끝나면 자동으로 번역합니다"
                 state.micSource == CoachMicSource.PHONE && state.micPermissionNeeded ->
                     "폰 설정에서 마이크 권한을 먼저 허용해 주세요"
+                state.micSource == CoachMicSource.PHONE && state.phoneMicBlocked ->
+                    "폰 화면을 켜고 다시 누르거나, 아래 '안경 마이크로 듣기'를 눌러 주세요"
                 else -> "${state.micSource.shortLabel}로 ${language.sayWord}를 듣습니다 · 한 번 누르고 이야기하세요"
             },
             target = PageTarget.Action(if (state.listening) ACTION_STOP else ACTION_LISTEN),
         )
+
+        if (!state.listening && state.micSource == CoachMicSource.PHONE && state.phoneMicBlocked) {
+            rows += PageRow(
+                id = "listen_glasses",
+                label = "안경 마이크로 듣기",
+                sub = "지금 폰 마이크를 쓸 수 없어요 · 안경 마이크는 내 목소리만 들립니다",
+                target = PageTarget.Action(ACTION_LISTEN_GLASSES),
+            )
+        }
 
         if (result != null) {
             result.replies.forEachIndexed { index, reply ->
@@ -74,6 +91,14 @@ object CoachPages {
                 confirm = false,
             ),
         )
+        if (!state.listening && state.micSource == CoachMicSource.PHONE && state.phoneMicBlocked) {
+            actions += NexusPageActionSpec(
+                id = ACTION_LISTEN_GLASSES,
+                label = "안경 마이크로",
+                kind = NexusPageActionKind.PLUGIN,
+                confirm = false,
+            )
+        }
         result?.replies?.forEachIndexed { index, reply ->
             actions += NexusPageActionSpec(
                 id = sayAction(index),
@@ -94,6 +119,10 @@ object CoachPages {
         val statusText = buildString {
             if (state.micSource == CoachMicSource.PHONE && state.micPermissionNeeded) {
                 append("폰 설정에서 마이크 권한을 먼저 허용해 주세요")
+            }
+            if (state.micSource == CoachMicSource.PHONE && state.phoneMicBlocked) {
+                if (isNotEmpty()) append(" · ")
+                append(PhoneSpeechSession.MESSAGE_BLOCKED)
             }
             if (state.status.isNotBlank()) {
                 if (isNotEmpty()) append(" · ")
@@ -140,4 +169,21 @@ object CoachPages {
 
     fun clip(value: String, limit: Int): String =
         if (value.length <= limit) value else value.take(limit - 1).trimEnd() + "…"
+
+    /**
+     * The answer used when building the real page threw. Returning
+     * [NexusPage.Unavailable] here would put the glasses' "The plugin cannot show
+     * this page now" in front of the wearer, so even this says what happened and
+     * what to do instead.
+     */
+    fun fallbackPage(revision: Long, reason: String): NexusPage.Content = NexusPage.Content(
+        revision = revision,
+        title = "여행 코치",
+        body = PageBody.Summary(
+            primary = "페이지를 다시 불러오지 못했어요",
+            text = clip("안경에서 뒤로 나간 뒤 여행 코치를 다시 열어 주세요 · $reason", 200),
+            facts = listOf(PageFact("state", "상태", "다시 열기 필요")),
+        ),
+        live = false,
+    )
 }

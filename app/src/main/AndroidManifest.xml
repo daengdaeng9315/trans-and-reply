@@ -9,9 +9,11 @@
          (glasses audio arrives over the hub). -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <!-- While the phone listens for the other person, the session service holds the
-         microphone foreground type so Android 11+ keeps the mic open. -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- Deliberately no FOREGROUND_SERVICE_MICROPHONE. The plugin never promotes
+         itself to a microphone foreground service: Android 14+ refuses that for a
+         service whose app is not on screen, and the refused promotion could take
+         the plugin service (and with it the glasses page) down. The phone mic is
+         used only while the OS allows it, with the screen on. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
     <!-- Deliberately no POST_NOTIFICATIONS: plugin foreground services stay invisible;
@@ -45,7 +47,7 @@
         <service
             android:name=".TravelCoachService"
             android:exported="true"
-            android:foregroundServiceType="specialUse|microphone">
+            android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="glasses-session" />
