@@ -70,7 +70,7 @@ class GeminiContextTest {
     }
 
     @Test
-    fun `the replies on screen ride along so the wearer reading one is recognised`() {
+    fun `the replies on screen ride along as context, never as a reason to ignore`() {
         val body = GeminiClient.textBody(
             language = CoachLanguage.JAPANESE,
             utterance = "はい、お願いします",
@@ -80,7 +80,11 @@ class GeminiContextTest {
         val text = body.getJSONArray("contents").getJSONObject(0).getJSONArray("parts")
             .getJSONObject(0).getString("text")
         assertTrue(text.contains("\"はい、お願いします\" [하이, 오네가이시마스] = 네, 부탁합니다"))
-        assertTrue(text.contains("reading one of these aloud"))
+        // v0.2.1: a phrase that resembles a reply is still the other person, so it is
+        // listed as context only and never as a reason to drop the utterance.
+        assertTrue(text.contains("resembles a suggested reply"))
+        assertFalse(text.contains("being read aloud"))
+        assertTrue(text.contains("Only a clearly Korean utterance is the traveller speaking"))
         // The utterance itself is still there, after the context.
         assertTrue(text.indexOf("Recent conversation") < text.indexOf("Utterance:"))
     }
@@ -108,17 +112,28 @@ class GeminiContextTest {
     }
 
     @Test
-    fun `the system prompt tells the model to ignore the wearer's own voice`() {
+    fun `the system prompt ignores one case only - clearly Korean - and translates everything else`() {
         val system = systemPrompt(GeminiClient.audioBody(CoachLanguage.JAPANESE, wav(500), hint = ""))
-        assertTrue(system.contains("Ignore rules"))
         assertTrue(system.contains("\"ignored\": true"))
-        assertTrue(system.contains("whenever the utterance is Korean"))
-        assertTrue(system.contains("being read aloud"))
+        assertTrue(system.contains("clearly and confidently Korean"))
         assertTrue(system.contains("Never translate the traveller's own words"))
         assertTrue(system.contains("treat the new utterance as the next line of the same conversation"))
+        // v0.2.1: short or routine target-language phrases must be translated, not dropped.
+        assertTrue(system.contains("short and routine phrases"))
+        assertTrue(system.contains("ignore an utterance only because"))
+        assertTrue(system.contains("treat it as "))
         // The hallucination guard from v0.1.8 is untouched.
         assertTrue(system.contains("only noise, rustling or silence"))
         assertTrue(system.contains("instead of inventing an utterance"))
+        // The best-guess rule is stated before the ignore case, so the ignore case cannot
+        // swallow an unclear recording.
+        assertTrue(
+            system.indexOf("still give your best guess instead of refusing") <
+                system.indexOf("clearly and confidently Korean"),
+        )
+        // And nothing tells the model to drop the wearer's reading of a suggested reply.
+        assertFalse(system.contains("being read aloud"))
+        assertFalse(system.contains("Ignore rules"))
     }
 
     // ---- the answer that says "that was you" -------------------------------

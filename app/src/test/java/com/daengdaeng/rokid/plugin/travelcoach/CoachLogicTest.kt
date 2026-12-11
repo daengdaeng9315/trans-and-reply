@@ -173,7 +173,9 @@ class CoachLogicTest {
         assertTrue(listen.sub.orEmpty().contains("폰에서 여행 코치 화면이나 '주머니 대기'를"))
         // Before a press the page stays short: the glasses-mic row comes with the refusal.
         assertEquals(listOf("listen", "auto"), body.items.map { it.id })
-        assertTrue(body.facts.any { it.id == "phone" && it.value == "꺼짐" })
+        // v0.2.1: two facts only (마이크·상태), which is what buys the replies their room.
+        assertEquals(listOf("mic", "state"), body.facts.map { it.id })
+        assertFalse(body.facts.any { it.id == "phone" || it.id == "lang" })
     }
 
     @Test
@@ -183,7 +185,7 @@ class CoachLogicTest {
         val listen = body.items.first { it.id == "listen" }
         assertTrue(listen.sub.orEmpty().contains("폰 마이크"))
         assertFalse(listen.sub.orEmpty().contains("켜야 열립니다"))
-        assertTrue(body.facts.any { it.id == "phone" && it.value == "화면 켜짐" })
+        assertEquals(listOf("mic", "state"), body.facts.map { it.id })
     }
 
     @Test
@@ -196,7 +198,7 @@ class CoachLogicTest {
         val listen = body.items.first { it.id == "listen" }
         assertTrue(listen.sub.orEmpty().contains("주머니 대기"))
         assertTrue(listen.sub.orEmpty().contains("화면이 꺼져 있어도"))
-        assertTrue(body.facts.any { it.id == "phone" && it.value == "주머니 대기" })
+        assertEquals(listOf("mic", "state"), body.facts.map { it.id })
     }
 
     @Test
@@ -218,14 +220,16 @@ class CoachLogicTest {
     }
 
     @Test
-    fun `a result adds one row per reply, meaning and reading on top, sentence below`() {
+    fun `a result puts the three replies first, then the controls`() {
         val page = CoachPages.page(state(result = result()), revision = 11) as NexusPage.Content
         val rows = (page.body as PageBody.Summary).items
-        assertEquals(listOf("listen", "auto", "r0", "r1", "r2", "hud"), rows.map { it.id })
+        // v0.2.1: r0~r2 are the first three rows, so all three answers are visible
+        // without scrolling; listen/auto follow and the HUD stays last.
+        assertEquals(listOf("r0", "r1", "r2", "listen", "auto", "hud"), rows.map { it.id })
         // v0.1.9: the big bold label carries the Korean meaning and its reading;
         // the small line carries only the sentence in the other language.
-        assertEquals("뜻 (발음)", rows[2].label)
-        assertEquals("はい", rows[2].sub)
+        assertEquals("뜻 (발음)", rows[0].label)
+        assertEquals("はい", rows[0].sub)
         assertEquals("이거 얼마예요?", (page.body as PageBody.Summary).primary)
         assertEquals("これ、いくらですか？", (page.body as PageBody.Summary).secondary)
     }
@@ -253,8 +257,9 @@ class CoachLogicTest {
             revision = 12,
         ) as NexusPage.Content
         val rows = (page.body as PageBody.Summary).items
-        assertEquals("네 (하이)", rows[2].label)
-        assertNull(rows[2].sub)
+        assertEquals("r0", rows[0].id)
+        assertEquals("네 (하이)", rows[0].label)
+        assertNull(rows[0].sub)
     }
 
     @Test

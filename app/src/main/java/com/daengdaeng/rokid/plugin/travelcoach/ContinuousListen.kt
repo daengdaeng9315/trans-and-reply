@@ -17,11 +17,14 @@ package com.daengdaeng.rokid.plugin.travelcoach
  *
  * Ending is deliberately not the same for every failure:
  *
- * - a sentence arrived ([onResult]) → [cooldownMs] (3.5 s) of quiet, which is the
- *   wearer's time to read the replies and say one — the same window the brief asks
- *   for, and the reason the app does not record the wearer's own answer;
- * - the model said this was the wearer's own voice ([onIgnored]) → the same wait,
- *   with the screen left exactly as it was;
+ * - a sentence arrived ([onResult]) → [cooldownMs] (1.5 s) of quiet, which is the
+ *   wearer's time to read the replies and start saying one — v0.2.1 shortens it from
+ *   3.5 s because the other person does not wait, and a closed microphone loses
+ *   their next sentence;
+ * - the model said this was the wearer's own voice ([onIgnored]) → no answer is
+ *   needed, so back to listening at [retryMs] with the screen left exactly as it was
+ *   (v0.2.1: previously the full cooldown, which left the microphone deaf while the
+ *   wearer was still speaking);
  * - nothing but noise ([onNoSpeech]) → back to listening sooner ([retryMs]), since
  *   there is no reply to read;
  * - something the wearer has to fix — no API key, no microphone grant, quota 429
@@ -97,10 +100,10 @@ class ContinuousListen(
     fun onResult(nowMs: Long): Long = wait(nowMs, cooldownMs)
 
     /**
-     * The model judged the input to be the wearer's own voice or one of the replies
-     * read aloud: nothing new to show, same cooldown, then listen again.
+     * The model judged the input to be the wearer's own voice: nothing new to show and
+     * nothing to read, so the microphone opens again almost at once (v0.2.1).
      */
-    fun onIgnored(nowMs: Long): Long = wait(nowMs, cooldownMs)
+    fun onIgnored(nowMs: Long): Long = wait(nowMs, retryMs)
 
     /**
      * Only noise or silence was recorded: say so, then come back to listening sooner
@@ -138,13 +141,13 @@ class ContinuousListen(
 
     companion object {
         /**
-         * The wearer's time to answer. Long enough to read a reply and start saying
-         * it, short enough that the next sentence of a shop conversation is not cut.
+         * The wearer's time to answer. v0.2.1: 1.5 s instead of 3.5 s, because a longer
+         * closed microphone lost the other person's next sentence during 연속 듣기.
          */
-        const val COOLDOWN_MS = 3_500L
+        const val COOLDOWN_MS = 1_500L
 
-        /** Back to listening quickly after a recording that held no words. */
-        const val RETRY_MS = 1_200L
+        /** Back to listening almost at once after an ignored or wordless recording. */
+        const val RETRY_MS = 300L
 
         /** Status line while the cooldown runs. */
         const val MESSAGE_COOLDOWN = "대답 시간… 잠시 후 다시 듣습니다"

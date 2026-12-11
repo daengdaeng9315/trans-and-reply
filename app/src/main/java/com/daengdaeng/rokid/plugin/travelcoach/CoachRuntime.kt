@@ -16,9 +16,9 @@ import java.util.concurrent.Executors
  * v0.2.0 makes it the owner of two more things:
  *
  * - **연속 듣기** ([setContinuous]): after each translation it waits
- *   [ContinuousListen.COOLDOWN_MS] so the wearer can answer, then asks the same
- *   microphone owner for the next listen — by itself, with no press. The owners
- *   ([CoachSettingsActivity], [PocketMicService]) never know about the loop; they
+ *   [ContinuousListen.COOLDOWN_MS] (1.5 s since v0.2.1) so the wearer can answer, then
+ *   asks the same microphone owner for the next listen — by itself, with no press. The
+ *   owners ([CoachSettingsActivity], [PocketMicService]) never know about the loop; they
  *   only report what happened ([nothingHeard], [listenFailed], [noteListenCancelled],
  *   and the outcome of [submitAudio]), and every report decides whether the loop
  *   waits, listens again, or ends.
@@ -560,10 +560,12 @@ object CoachRuntime {
                     }
                 }
                 outcome.ignored -> {
-                    // The wearer's own voice or a reply read aloud: leave the card alone.
+                    // The wearer's own voice: leave the card alone and listen again almost
+                    // at once (v0.2.1) — there is no reply to read, and the other person
+                    // may already be speaking.
                     status = outcome.error ?: GeminiClient.MESSAGE_IGNORED
                     if (continuous.armed) {
-                        status = GeminiClient.MESSAGE_IGNORED + " · " + ContinuousListen.MESSAGE_COOLDOWN
+                        status = GeminiClient.MESSAGE_IGNORED + " · 다시 듣습니다"
                         scheduleNext(continuous.onIgnored(now()))
                     }
                 }

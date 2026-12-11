@@ -10,6 +10,10 @@ import org.junit.Test
  * v0.2.0 연속 듣기: the state machine that turns one translation into the next listen
  * without a press, and the two ways out of it — the wearer's stop and an error only
  * they can fix. No Android, no clock: every step is driven with fake timestamps.
+ *
+ * v0.2.1 shortens every wait so the closed microphone does not lose the other
+ * person's next sentence: a translation holds 1.5 s of answering time (was 3.5 s),
+ * and an ignored or wordless recording returns to listening in 0.3 s (was 1.2 s).
  */
 class ContinuousListenTest {
     private fun armed(): ContinuousListen = ContinuousListen().also { it.arm(nowMs = 0L) }
@@ -46,25 +50,30 @@ class ContinuousListenTest {
 
         val delay = loop.onResult(nowMs = 10_000L)
         assertEquals(ContinuousListen.COOLDOWN_MS, delay)
-        assertEquals(ContinuousListen.COOLDOWN_MS, 3_500L)
+        // v0.2.1: 1.5 s, not the 3.5 s that made the microphone deaf to the next line.
+        assertEquals(ContinuousListen.COOLDOWN_MS, 1_500L)
         assertEquals(ContinuousListen.Phase.WAITING, loop.phase)
         assertTrue(loop.waiting)
         // Still the wearer's answering time.
-        assertFalse(loop.due(10_000L + 3_499L))
-        assertEquals(1L, loop.remainingMs(10_000L + 3_499L))
+        assertFalse(loop.due(10_000L + 1_499L))
+        assertEquals(1L, loop.remainingMs(10_000L + 1_499L))
         // And then the next listen is due by itself.
-        assertTrue(loop.due(10_000L + 3_500L))
-        assertEquals(0L, loop.remainingMs(10_000L + 3_500L))
+        assertTrue(loop.due(10_000L + 1_500L))
+        assertEquals(0L, loop.remainingMs(10_000L + 1_500L))
     }
 
     @Test
-    fun `the wearer reading a suggested reply is ignored, not translated, and keeps the cooldown`() {
+    fun `the wearer's own voice is ignored and listening resumes at once`() {
         val loop = armed()
         loop.onRecorded()
         val delay = loop.onIgnored(nowMs = 1_000L)
-        assertEquals(ContinuousListen.COOLDOWN_MS, delay)
+        // v0.2.1: nothing to read, so the fast retry instead of the answering cooldown.
+        assertEquals(ContinuousListen.RETRY_MS, delay)
+        assertEquals(ContinuousListen.RETRY_MS, 300L)
+        assertTrue(delay < ContinuousListen.COOLDOWN_MS)
         assertEquals(ContinuousListen.Phase.WAITING, loop.phase)
-        assertTrue(loop.due(1_000L + ContinuousListen.COOLDOWN_MS))
+        assertFalse(loop.due(1_000L + 299L))
+        assertTrue(loop.due(1_000L + 300L))
     }
 
     @Test
@@ -73,9 +82,9 @@ class ContinuousListenTest {
         loop.onRecorded()
         val delay = loop.onNoSpeech(nowMs = 5_000L)
         assertEquals(ContinuousListen.RETRY_MS, delay)
-        assertEquals(ContinuousListen.RETRY_MS, 1_200L)
+        assertEquals(ContinuousListen.RETRY_MS, 300L)
         assertTrue(delay < ContinuousListen.COOLDOWN_MS)
-        assertTrue(loop.due(5_000L + 1_200L))
+        assertTrue(loop.due(5_000L + 300L))
     }
 
     @Test

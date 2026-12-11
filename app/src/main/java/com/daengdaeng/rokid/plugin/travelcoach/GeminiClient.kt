@@ -25,11 +25,16 @@ import java.util.Base64
  * v0.2.0 adds two things the continuous loop needs, both inside the same request:
  *
  * - [turns] — the last few finished exchanges, so a continuation is read as one;
- * - [replies] — the replies already on screen. With 연속 듣기 the phone is
- *   listening again while the wearer answers, so the model is told to recognise the
- *   wearer's own voice (Korean, or one of those replies read aloud) and answer
- *   `{\"ignored\": true}` instead of translating it. That answer is
- *   [Outcome.ignored], and the glasses keep the card they already show.
+ * - [replies] — the replies already on screen, kept as context so the next answer
+ *   continues the same conversation.
+ *
+ * v0.2.1 narrows the one case that may be dropped: with 연속 듣기 the phone is
+ * listening again almost at once, so the wearer's own Korean answer still has to be
+ * recognised — but only a *clearly Korean* utterance is theirs. Anything in
+ * [CoachLanguage.promptName] is the other person and must be translated, even a
+ * short, routine phrase, or one that sounds like a suggested reply the wearer was
+ * about to read out. That answer is [Outcome.ignored], and the glasses keep the card
+ * they already show.
  *
  * Blocking: call it off the main thread.
  */
@@ -55,7 +60,7 @@ object GeminiClient {
     const val MESSAGE_NO_SPEECH = "아무 말도 들리지 않았어요 · 주변 잡음만 녹음된 것 같아요"
 
     /** Shown instead of a card when the recording was the wearer's own voice. */
-    const val MESSAGE_IGNORED = "내 목소리·읽은 대답이라 넘어갑니다"
+    const val MESSAGE_IGNORED = "내 목소리라 넘어갑니다"
 
     data class Outcome(
         val result: CoachResult?,
@@ -171,7 +176,7 @@ object GeminiClient {
                 append(". ")
             }
             if (replies.isNotEmpty()) {
-                append("Replies already shown to the traveller (the traveller may be reading one of these aloud right now): ")
+                append("Suggested replies already on the traveller's screen (context only — they are not the other person's words): ")
                 replies.forEachIndexed { index, reply ->
                     if (index > 0) append(" | ")
                     append("\"${reply.text}\"")
@@ -181,8 +186,9 @@ object GeminiClient {
                 append(". ")
             }
             append(
-                "If what comes next is Korean, or is one of those replies being read aloud, " +
-                    "it is the traveller speaking, not the other person: answer ignored.",
+                "Only a clearly Korean utterance is the traveller speaking, and only that is answered ignored. " +
+                    "Anything else, including a short routine phrase or one that resembles a suggested reply, " +
+                    "belongs to the other person: transcribe and translate it.",
             )
         }
     }
@@ -220,7 +226,7 @@ object GeminiClient {
         append(" — either as text or as a short audio recording of that person speaking. ")
         append("Answer with ONE JSON object and nothing else — no markdown, no code fence, no commentary — with these keys:\n")
         append("{\n")
-        append("  \"ignored\": true only when the utterance is not the other person — see the ignore rules — otherwise false,\n")
+        append("  \"ignored\": true only in the one case described below (clearly Korean), otherwise false,\n")
         append("  \"original\": the utterance as heard, cleaned up, same language, at most 60 characters,\n")
         append("  \"translation\": natural Korean translation of the utterance,\n")
         append("  \"context\": one short Korean sentence guessing what the other person wants or what is happening, at most 40 characters,\n")
@@ -232,22 +238,33 @@ object GeminiClient {
         append("              \"kind\": one of \"yes\", \"no\", \"answer\", \"ask\", \"thanks\"},\n")
         append("  \"tip\": one short Korean tip about manners or wording, at most 40 characters, or \"\"\n")
         append("}\n")
-        append(
-            "Ignore rules (highest priority, because the phone keeps listening while the traveller answers): " +
-                "return {\"ignored\": true, \"original\": \"\", \"translation\": \"\", \"replies\": [], \"tip\": \"\"} " +
-                "whenever the utterance is Korean or any other language the traveller speaks rather than " +
-                language.promptName,
-        )
-        append(", or is one of the replies you already suggested being read aloud (or a close attempt at one), ")
-        append("or is only noise, rustling, breathing or silence. Never translate the traveller's own words, ")
-        append("never answer the traveller's question, and never reuse the previous translation in that case. ")
+        // v0.2.1: the order of these three decides the result. The clarity rule comes
+        // first, so "best guess" is never overridden by the ignore case; the ignore
+        // case is exactly one — clearly Korean — so a Japanese sentence is not thrown
+        // away for being short, routine, or similar to a suggested reply.
+        append("How to decide, in this order:\n")
+        append("1. If the recording is unclear, muffled, noisy or very short, still give your best guess instead of refusing. ")
+        append("Only a recording that holds no speech at all — only noise, rustling or silence — is empty: ")
+        append("then return empty original and translation with no replies instead of inventing an utterance.\n")
+        append("2. Return {\"ignored\": true, \"original\": \"\", \"translation\": \"\", \"replies\": [], \"tip\": \"\"} in exactly one case: ")
+        append("the utterance is clearly and confidently Korean — the traveller's mother tongue — because the traveller is answering, not the other person. ")
+        append("Never translate the traveller's own words, never answer their question, and never reuse the previous translation in that case.\n")
+        append("3. Everything else is the other person speaking ")
+        append(language.promptName)
+        append(": transcribe it and translate it. This includes short and routine phrases (네, 감사합니다, 어서 오세요, 네 알겠습니다), single words, ")
+        append("and a phrase that resembles one of the suggested replies — the other person may say exactly what a reply suggested, and that is still the other person. ")
+        append("Never ignore an utterance only because it is short, common or similar to what you suggested before; never ignore one that is in ")
+        append(language.promptName)
+        append(" or that you are unsure about. When you cannot tell Korean from ")
+        append(language.promptName)
+        append(", treat it as ")
+        append(language.promptName)
+        append(" and translate it.\n")
         append("Rules: the first reply must directly answer the utterance if it is a question. ")
         append("Include a simple yes and no reply when the utterance is a yes/no question. ")
         append("If a scene hint is given, fit the replies to it. ")
         append("If a previous exchange is given, treat the new utterance as the next line of the same conversation ")
         append("and keep the replies consistent with what was already said. ")
-        append("If the audio is unclear, still give your best guess instead of refusing. ")
-        append("If you hear no speech at all — only noise, rustling or silence — return empty original and translation with no replies instead of inventing an utterance. ")
         append("Write pronunciation in Hangul syllables only, no Roman letters. ")
         append("Never add fields, never nest replies, never use markdown.")
     }

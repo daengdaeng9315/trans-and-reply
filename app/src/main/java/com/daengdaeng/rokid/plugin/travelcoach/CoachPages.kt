@@ -9,8 +9,9 @@ import com.anezium.rokidbus.shared.PageRow
 import com.anezium.rokidbus.shared.PageTarget
 
 /**
- * The launcher page: the translation on top, then one row per suggested reply
- * (tap speaks it on the glasses), then the way into the two-column HUD.
+ * The launcher page: the translation on top, then the suggested replies (v0.2.1 —
+ * they come before the controls so all three are visible without scrolling), then
+ * 상대방 말 듣기 / 연속 듣기 and the way into the two-column HUD.
  *
  * Left/right columns only exist in the authored Ink HUD; a launcher page is a
  * single column by contract, so the page keeps the same order — translation,
@@ -49,6 +50,22 @@ object CoachPages {
         val language = state.language
         val rows = mutableListOf<PageRow>()
 
+        // v0.2.1: the three suggested replies go first. With the four facts and the two
+        // control rows above them they were pushed off the small glasses screen and had
+        // to be scrolled to; the translation is already the large primary line, so the
+        // replies belong right under it. The controls follow, and the bottom `actions`
+        // bar still keeps 듣기/연속 one press away either way.
+        if (result != null) {
+            result.replies.forEachIndexed { index, reply ->
+                rows += PageRow(
+                    id = "r$index",
+                    label = clip(replyLabel(reply), 120),
+                    sub = replyLine(reply)?.let { clip(it, 240) },
+                    target = PageTarget.Action(sayAction(index)),
+                )
+            }
+        }
+
         rows += PageRow(
             id = "listen",
             label = if (state.listening) "듣는 중… 멈추기" else "상대방 말 듣기",
@@ -78,7 +95,7 @@ object CoachPages {
                 state.continuous && state.continuousWaiting ->
                     ContinuousListen.MESSAGE_COOLDOWN + " · 누르면 멈춥니다"
                 state.continuous ->
-                    "켜짐 · 말이 끝나면 번역하고 3.5초 뒤 다시 듣습니다 · 내 목소리는 넘어갑니다"
+                    "켜짐 · 말이 끝나면 번역하고 1.5초 뒤 다시 듣습니다 · 내 목소리는 넘어갑니다"
                 state.micSource == CoachMicSource.GLASSES ->
                     "폰 마이크에서 동작합니다 · 설정에서 마이크를 폰으로 바꿔 주세요"
                 else -> "한 번 켜 두면 상대 말이 끝날 때마다 자동으로 다시 듣습니다"
@@ -96,14 +113,6 @@ object CoachPages {
         }
 
         if (result != null) {
-            result.replies.forEachIndexed { index, reply ->
-                rows += PageRow(
-                    id = "r$index",
-                    label = clip(replyLabel(reply), 120),
-                    sub = replyLine(reply)?.let { clip(it, 240) },
-                    target = PageTarget.Action(sayAction(index)),
-                )
-            }
             rows += PageRow(
                 id = "hud",
                 label = "2단 화면 (번역 | 추천)",
@@ -177,22 +186,11 @@ object CoachPages {
                 primary = clip(result?.translation.orEmpty().ifBlank { "아직 들은 말이 없어요" }, 120),
                 secondary = result?.original?.takeIf { it.isNotBlank() }?.let { clip(it, 120) },
                 text = clip(statusText, 240),
+                // v0.2.1: two facts only. Four of them, plus the replies, filled the
+                // glasses screen; the language is already in the page title and the
+                // phone state is in the listen row's own sub line.
                 facts = listOf(
-                    PageFact("lang", "언어", language.label),
                     PageFact("mic", "마이크", state.micSource.shortLabel),
-                    if (state.micSource == CoachMicSource.PHONE) {
-                        PageFact(
-                            "phone",
-                            "폰 마이크",
-                            when {
-                                state.pocketActive -> "주머니 대기"
-                                state.phoneScreenActive -> "화면 켜짐"
-                                else -> "꺼짐"
-                            },
-                        )
-                    } else {
-                        PageFact("phone", "폰 마이크", "필요 없음")
-                    },
                     PageFact("state", "상태", when {
                         state.busy -> "번역 중"
                         state.listening -> "듣는 중"
