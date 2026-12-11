@@ -71,6 +71,9 @@ class TravelCoachService : NexusPluginService() {
         // never to this service; both are asked to let go of it.
         CoachRuntime.requestPocketStop()
         CoachRuntime.requestPhoneStop()
+        // Without this service nothing can show a translation, so a loop that kept
+        // listening would only hold the microphone.
+        CoachRuntime.stopContinuous()
         tts?.close()
         tts = null
         ink = null
@@ -112,6 +115,19 @@ class TravelCoachService : NexusPluginService() {
                 CoachPages.ACTION_STOP -> {
                     stopListening()
                     NexusPageResult.done("멈췄어요")
+                }
+                CoachPages.ACTION_AUTO -> {
+                    // v0.2.0: the wearer's own switch; it answers with what really happened
+                    // (it stays off when no phone microphone can open, and says why).
+                    val wantOn = !CoachRuntime.continuousEnabled()
+                    val on = CoachRuntime.setContinuous(wantOn)
+                    NexusPageResult.done(
+                        when {
+                            on -> "연속 듣기 켜짐"
+                            wantOn -> CoachPages.clip(CoachRuntime.state().status, 40)
+                            else -> "연속 듣기 꺼짐"
+                        },
+                    )
                 }
                 CoachPages.ACTION_HUD -> NexusPageResult.done()
                 else -> {
@@ -157,6 +173,7 @@ class TravelCoachService : NexusPluginService() {
     override fun onNexusClose() {
         speech?.stop()
         speech = null
+        if (CoachRuntime.continuousEnabled()) CoachRuntime.setContinuous(false)
         CoachRuntime.requestPocketStop()
         CoachRuntime.requestPhoneStop()
         CoachRuntime.setListening(false, "")
@@ -184,6 +201,7 @@ class TravelCoachService : NexusPluginService() {
                 speak(index)
             }
             ACTION_LISTEN -> toggleListening()
+            ACTION_AUTO -> CoachRuntime.setContinuous(!CoachRuntime.continuousEnabled())
             ACTION_CLOSE -> closeSelf()
             else -> Unit
         }
@@ -437,6 +455,8 @@ class TravelCoachService : NexusPluginService() {
     }
 
     private fun stopListening() {
+        // "멈추기" ends the whole loop, not just the recording it happens to hold.
+        if (CoachRuntime.continuousEnabled()) CoachRuntime.setContinuous(false)
         val session = speech
         if (session != null) {
             session.stop()
@@ -484,6 +504,7 @@ class TravelCoachService : NexusPluginService() {
         const val HUD_SURFACE = "hud"
         const val ACTION_SAY = "say"
         const val ACTION_LISTEN = "listen"
+        const val ACTION_AUTO = "auto"
         const val ACTION_CLOSE = "close"
         const val PUSH_DELAY_MS = 450L
     }

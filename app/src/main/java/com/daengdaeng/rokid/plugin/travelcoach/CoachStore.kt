@@ -40,6 +40,17 @@ class CoachStore(context: Context) {
             .apply()
 
     /**
+     * The last few exchanges (v0.2.0), so the context the next request carries
+     * survives the process being killed — a phone in a pocket on a trip is exactly
+     * where Android reclaims it.
+     */
+    var recentTurns: List<CoachTurn>
+        get() = CoachTurn.listFromJson(prefs.getString(KEY_RECENT_TURNS, null))
+        set(value) = prefs.edit()
+            .putString(KEY_RECENT_TURNS, CoachTurn.listToJson(CoachTurn.trimmed(value)))
+            .apply()
+
+    /**
      * One line saying why the process last died, written by [CrashGuard] and shown at
      * the top of the settings screen. It is cleared when the wearer dismisses it.
      */
@@ -77,6 +88,7 @@ class CoachStore(context: Context) {
         private const val KEY_MIC_SOURCE = "mic_source"
         private const val KEY_HINT = "hint"
         private const val KEY_LAST_RESULT = "last_result"
+        private const val KEY_RECENT_TURNS = "recent_turns"
         private const val KEY_LAST_CRASH = "last_crash"
     }
 }

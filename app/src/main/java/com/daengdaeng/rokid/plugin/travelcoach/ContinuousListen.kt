@@ -1,0 +1,152 @@
+package com.daengdaeng.rokid.plugin.travelcoach
+
+/**
+ * v0.2.0 연속 듣기 — one listen follows the previous one without a press.
+ *
+ * The wearer's complaint was that the other person does not wait: after every
+ * sentence there was a new button press. The loop therefore is
+ *
+ *   listen → the sentence ends → translate → **cooldown so the wearer can answer** →
+ *   listen again → …
+ *
+ * and this class is only the decision part of it: which phase the loop is in, how
+ * long until the next listen, and whether it must end instead. It holds no handler,
+ * no clock and no microphone, so the whole state machine is driven by the JVM tests
+ * with fake timestamps ([arm], [onResult], [due] …), and [CoachRuntime] is the thin
+ * layer that turns each step into a posted runnable or a recording.
+ *
+ * Ending is deliberately not the same for every failure:
+ *
+ * - a sentence arrived ([onResult]) → [cooldownMs] (3.5 s) of quiet, which is the
+ *   wearer's time to read the replies and say one — the same window the brief asks
+ *   for, and the reason the app does not record the wearer's own answer;
+ * - the model said this was the wearer's own voice ([onIgnored]) → the same wait,
+ *   with the screen left exactly as it was;
+ * - nothing but noise ([onNoSpeech]) → back to listening sooner ([retryMs]), since
+ *   there is no reply to read;
+ * - something the wearer has to fix — no API key, no microphone grant, quota 429
+ *   ([onStop]) → the loop ends and the error is what the glasses show, because a
+ *   retry every few seconds would only repeat the same error.
+ */
+class ContinuousListen(
+    val cooldownMs: Long = COOLDOWN_MS,
+    val retryMs: Long = RETRY_MS,
+) {
+    enum class Phase {
+        /** Not running; a press listens once as before. */
+        OFF,
+
+        /** A listen is open or opening. */
+        LISTENING,
+
+        /** The recording is with Gemini. */
+        TRANSLATING,
+
+        /** The next listen is scheduled at [waitUntilMs]. */
+        WAITING,
+
+        /** The loop ended because of something only the wearer can fix. */
+        STOPPED,
+    }
+
+    var phase: Phase = Phase.OFF
+        private set
+
+    /** When the next listen is due, in the caller's clock. */
+    var waitUntilMs: Long = 0L
+        private set
+
+    /** Why the loop ended, for the status line. Empty while it runs. */
+    var stopReason: String = ""
+        private set
+
+    /** True while the loop is on, in any phase except [Phase.STOPPED]/[Phase.OFF]. */
+    val armed: Boolean
+        get() = phase == Phase.LISTENING || phase == Phase.TRANSLATING || phase == Phase.WAITING
+
+    /** True while the wearer is being given time to answer. */
+    val waiting: Boolean
+        get() = phase == Phase.WAITING
+
+    /**
+     * Turns the loop on and asks for the first listen. False when it was already on,
+     * so a double press on the glasses cannot start two recordings.
+     */
+    fun arm(nowMs: Long): Boolean {
+        if (armed) return false
+        phase = Phase.LISTENING
+        stopReason = ""
+        waitUntilMs = nowMs
+        return true
+    }
+
+    /** The microphone is open (or has just been asked to open). */
+    fun onListenStarted() {
+        if (armed) phase = Phase.LISTENING
+    }
+
+    /** The recorded sentence is on its way to Gemini. */
+    fun onRecorded() {
+        if (armed) phase = Phase.TRANSLATING
+    }
+
+    /**
+     * A new translation is on screen: hold the cooldown so the wearer can read the
+     * replies and answer. Returns the delay in milliseconds (0 when not armed).
+     */
+    fun onResult(nowMs: Long): Long = wait(nowMs, cooldownMs)
+
+    /**
+     * The model judged the input to be the wearer's own voice or one of the replies
+     * read aloud: nothing new to show, same cooldown, then listen again.
+     */
+    fun onIgnored(nowMs: Long): Long = wait(nowMs, cooldownMs)
+
+    /**
+     * Only noise or silence was recorded: say so, then come back to listening sooner
+     * because there is no reply to read.
+     */
+    fun onNoSpeech(nowMs: Long): Long = wait(nowMs, retryMs)
+
+    /** Something the wearer must fix: end the loop instead of retrying forever. */
+    fun onStop(nowMs: Long, reason: String) {
+        phase = Phase.STOPPED
+        stopReason = reason
+        waitUntilMs = nowMs
+    }
+
+    /** The wearer turned the loop off (or the microphone owner went away). */
+    fun disarm(nowMs: Long = 0L) {
+        phase = Phase.OFF
+        stopReason = ""
+        waitUntilMs = nowMs
+    }
+
+    /** True when the cooldown is over and the next listen should start now. */
+    fun due(nowMs: Long): Boolean = armed && phase == Phase.WAITING && nowMs >= waitUntilMs
+
+    /** Milliseconds left in the cooldown, 0 when not waiting. */
+    fun remainingMs(nowMs: Long): Long =
+        if (phase == Phase.WAITING) (waitUntilMs - nowMs).coerceAtLeast(0L) else 0L
+
+    private fun wait(nowMs: Long, delayMs: Long): Long {
+        if (!armed) return 0L
+        phase = Phase.WAITING
+        waitUntilMs = nowMs + delayMs
+        return delayMs
+    }
+
+    companion object {
+        /**
+         * The wearer's time to answer. Long enough to read a reply and start saying
+         * it, short enough that the next sentence of a shop conversation is not cut.
+         */
+        const val COOLDOWN_MS = 3_500L
+
+        /** Back to listening quickly after a recording that held no words. */
+        const val RETRY_MS = 1_200L
+
+        /** Status line while the cooldown runs. */
+        const val MESSAGE_COOLDOWN = "대답 시간… 잠시 후 다시 듣습니다"
+    }
+}

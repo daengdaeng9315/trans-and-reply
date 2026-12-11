@@ -55,6 +55,9 @@ class CoachSettingsActivity : Activity() {
     private var systemSpeechButton: Button? = null
     private var pocketButton: Button? = null
     private var pocketStateView: TextView? = null
+    private var continuousButton: Button? = null
+    private var continuousStateView: TextView? = null
+    private var contextView: TextView? = null
 
     private var phoneRecorder: PhoneAudioRecorder? = null
     private var phoneListening = false
@@ -219,6 +222,22 @@ class CoachSettingsActivity : Activity() {
             addView(previewView, NexusUi.block())
 
             addView(BusTheme.gap(this@CoachSettingsActivity, 10))
+            contextView = NexusUi.statusLine(this@CoachSettingsActivity).also { addView(it) }
+            addView(BusTheme.gap(this@CoachSettingsActivity, 8))
+            addView(
+                NexusUi.outlinePillButton(this@CoachSettingsActivity, "대화 초기화 (최근 기억 지우기)").apply {
+                    setOnClickListener {
+                        safely("대화 초기화") {
+                            CoachRuntime.clearConversation()
+                            report("대화를 초기화했어요")
+                            render(CoachRuntime.state())
+                        }
+                    }
+                },
+                NexusUi.block(),
+            )
+
+            addView(BusTheme.gap(this@CoachSettingsActivity, 10))
             statusView = NexusUi.statusLine(this@CoachSettingsActivity).apply { text = "대기" }
             addView(statusView, NexusUi.block())
 
@@ -264,7 +283,7 @@ class CoachSettingsActivity : Activity() {
                     this@CoachSettingsActivity,
                     NexusPluginIcons.drawableFor("globe"),
                     "여행 코치",
-                    "로키드 안경 번역 · 대답 추천 · v0.1.9",
+                    "로키드 안경 번역 · 대답 추천 · v0.2.0",
                 ),
                 NexusUi.block(),
             )
@@ -490,12 +509,36 @@ class CoachSettingsActivity : Activity() {
             setOnClickListener { togglePocketMode() }
         }
         addView(pocketButton, NexusUi.block())
+
+        // v0.2.0 연속 듣기: the switch the wearer asked for. It lives beside the two
+        // microphones because it needs one of them: the loop listens again through
+        // whichever of this screen or pocket mode owns the phone microphone.
+        addView(BusTheme.gap(this@CoachSettingsActivity, 12))
+        addView(NexusUi.rowTitle(this@CoachSettingsActivity, "연속 듣기"))
+        addView(
+            NexusUi.rowSub(
+                this@CoachSettingsActivity,
+                "켜 두면 상대 말이 끝날 때마다 번역하고, 대답할 시간 3.5초를 준 뒤 자동으로 다시 듣습니다. " +
+                    "그 사이에 들린 내 목소리나 추천 대답을 읽은 말은 번역하지 않고 넘깁니다.",
+            ),
+        )
+        addView(BusTheme.gap(this@CoachSettingsActivity, 8))
+        continuousStateView = NexusUi.statusLine(this@CoachSettingsActivity).also { addView(it) }
+        addView(BusTheme.gap(this@CoachSettingsActivity, 8))
+        continuousButton = NexusUi.outlinePillButton(this@CoachSettingsActivity, "연속 듣기 켜기").apply {
+            setOnClickListener { toggleContinuous() }
+        }
+        addView(continuousButton, NexusUi.block())
     }
 
     private fun pickMicSource(source: CoachMicSource) {
         store.micSource = source
         // A source the wearer just chose has not been refused yet.
         CoachRuntime.setPhoneMicBlocked(false)
+        // The loop needs the phone microphone; the glasses mic hears one sentence per press.
+        if (source != CoachMicSource.PHONE && CoachRuntime.continuousEnabled()) {
+            CoachRuntime.stopContinuous("연속 듣기를 멈췄어요 · 안경 마이크로는 한 번씩 듣습니다")
+        }
         report("마이크: ${source.label}")
         render(CoachRuntime.state())
     }
@@ -581,18 +624,42 @@ class CoachSettingsActivity : Activity() {
             else -> "이 화면에서 '지금 폰 마이크로 바로 듣기'를 눌러 바로 테스트해 보세요"
         }
         micPermButton?.text = if (micGranted) "앱 설정 열기" else "마이크 권한 허용"
-        micButton?.text = if (phoneListening) "듣기 중지" else "지금 폰 마이크로 바로 듣기"
+        micButton?.text = when {
+            state.continuous -> "연속 듣기 멈추기"
+            phoneListening -> "듣기 중지"
+            else -> "지금 폰 마이크로 바로 듣기"
+        }
         pocketStateView?.text = if (state.pocketActive) {
             "켜짐 · 폰 화면 끄고 주머니에 넣어도 안경 버튼으로 작동"
         } else {
             "꺼짐 · 폰 화면 켜졌을 때만 폰 마이크 사용"
         }
         pocketButton?.text = if (state.pocketActive) "주머니 대기 끄기" else "주머니 대기 켜기"
+        continuousButton?.text = if (state.continuous) "연속 듣기 끄기" else "연속 듣기 켜기"
+        continuousStateView?.text = when {
+            state.continuous && state.continuousWaiting ->
+                "켜짐 · 대답 시간… 잠시 후 다시 듣습니다 (3.5초)"
+            state.continuous -> "켜짐 · 말이 끝나면 번역하고 다시 듣습니다"
+            state.micSource != CoachMicSource.PHONE ->
+                "꺼짐 · 폰 마이크를 골라야 연속 듣기가 됩니다 (지금은 안경 마이크)"
+            else -> if (state.pocketActive) {
+                "꺼짐 · 켜면 주머니 대기와 함께 이어서 듣습니다"
+            } else {
+                "꺼짐 · 켜면 이 화면을 켜 둔 채 이어서 듣습니다"
+            }
+        }
+        contextView?.text = if (state.conversationTurns > 0) {
+            "최근 대화 ${state.conversationTurns}턴을 다음 번역에 함께 보냅니다 (최대 ${CoachTurn.MAX_TURNS}턴)"
+        } else {
+            "아직 기억 중인 대화가 없어요 · 번역할 때마다 최근 ${CoachTurn.MAX_TURNS}턴을 기억합니다"
+        }
         phoneStateView?.text = when {
             state.micSource != CoachMicSource.PHONE ->
                 "안경 마이크로 듣도록 설정되어 있어요 · 이 화면을 켜 둘 필요 없이 안경에서 바로 듣습니다"
+            phoneListening && state.continuous -> "듣는 중… 말이 끝나면 번역하고 3.5초 뒤 다시 듣습니다"
             phoneListening -> "듣는 중… 상대방 말이 끝나면 자동으로 번역합니다"
             state.busy -> "번역 중…"
+            state.continuousWaiting -> "대답 시간… 잠시 후 다시 듣습니다"
             !micGranted -> "폰 마이크 대기 중 · 아래 '마이크 권한 허용'을 먼저 눌러 주세요"
             state.pocketActive -> "주머니 대기 켜짐 · 이 화면을 닫아도 안경에서 폰 마이크로 듣습니다"
             else -> "폰 마이크 대기 중 (이 화면을 켜 둔 채 안경에서 듣기를 누르세요)"
@@ -601,11 +668,13 @@ class CoachSettingsActivity : Activity() {
             append(
                 when {
                     state.busy -> "번역 중…"
+                    state.continuousWaiting -> "연속 듣기 · 대답 시간"
                     phoneListening -> "폰 마이크로 듣는 중…"
                     state.listening -> "${state.micSource.shortLabel}로 듣는 중…"
                     else -> "대기"
                 },
             )
+            if (state.continuous) append(" · 연속 듣기 켜짐")
             if (state.status.isNotBlank()) append(" · ").append(state.status)
         }
         previewView?.text = state.result?.let(::previewText) ?: "아직 결과가 없어요. 직접 입력하거나 마이크로 말해 보세요."
@@ -648,8 +717,10 @@ class CoachSettingsActivity : Activity() {
     // [PhoneAudioFailure].
 
     private fun togglePhoneListening() = safely("마이크 버튼") {
-        if (phoneRecorder != null) {
-            stopPhoneListening()
+        if (phoneRecorder != null || CoachRuntime.continuousEnabled()) {
+            // One press stops everything: the recording and the loop behind it.
+            if (CoachRuntime.continuousEnabled()) CoachRuntime.setContinuous(false)
+            if (phoneRecorder != null) stopPhoneListening()
             return@safely
         }
         if (!PhoneAudioRecorder.hasPermission(this)) {
@@ -681,8 +752,7 @@ class CoachSettingsActivity : Activity() {
         if (!PhoneAudioRecorder.hasPermission(this)) {
             // The wearer is looking at the glasses, so no permission dialog pops up on
             // the phone by itself: the page says what to press, this screen leads with it.
-            CoachRuntime.setMicPermissionNeeded(true)
-            CoachRuntime.nothingHeard(PhoneAudioRecorder.MESSAGE_PERMISSION)
+            CoachRuntime.listenFailed(true, PhoneAudioRecorder.MESSAGE_PERMISSION)
             report("안경에서 듣기를 눌렀어요 · " + PhoneAudioRecorder.MESSAGE_PERMISSION)
             render(CoachRuntime.state())
             return@safely
@@ -730,8 +800,7 @@ class CoachSettingsActivity : Activity() {
     private fun handleAudioFailure(failure: PhoneAudioFailure) = safely("듣기 실패") {
         phoneRecorder = null
         phoneListening = false
-        CoachRuntime.setMicPermissionNeeded(failure.permissionMissing)
-        CoachRuntime.setListening(false, failure.message)
+        CoachRuntime.listenFailed(failure.permissionMissing, failure.message)
         report(if (failure.detail.isBlank()) failure.message else failure.message + " · " + failure.detail)
         if (failure.permissionMissing) openMicPermission()
         render(CoachRuntime.state())
@@ -811,9 +880,37 @@ class CoachSettingsActivity : Activity() {
         phoneRecorder = null
         phoneListening = false
         session.cancel()
+        // The loop was waiting for a translation this recording will never send:
+        // with pocket mode on it picks up there instead of stopping.
+        CoachRuntime.noteListenCancelled()
     }
 
     // ---- pocket mode -------------------------------------------------------
+
+    /**
+     * v0.2.0 연속 듣기 from the phone. The switch itself, and the permission that has to
+     * be there first, are the only two things this screen decides: the loop, the
+     * cooldown and the next listen are [CoachRuntime]'s.
+     */
+    private fun toggleContinuous() = safely("연속 듣기") {
+        if (CoachRuntime.continuousEnabled()) {
+            CoachRuntime.setContinuous(false)
+            report("연속 듣기를 껐어요")
+            render(CoachRuntime.state())
+            return@safely
+        }
+        if (!PhoneAudioRecorder.hasPermission(this)) {
+            report(PhoneAudioRecorder.MESSAGE_PERMISSION)
+            openMicPermission()
+            return@safely
+        }
+        val on = CoachRuntime.setContinuous(true)
+        report(
+            if (on) "연속 듣기를 켰어요 · 이 화면이나 주머니 대기가 켜져 있는 동안 이어서 듣습니다"
+            else "연속 듣기를 켜지 못했어요 · " + CoachRuntime.state().status,
+        )
+        render(CoachRuntime.state())
+    }
 
     /**
      * 주머니 대기 — the one place the phone microphone is allowed to work with the

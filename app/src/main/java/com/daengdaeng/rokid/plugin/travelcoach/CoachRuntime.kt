@@ -3,6 +3,7 @@ package com.daengdaeng.rokid.plugin.travelcoach
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executors
 
@@ -11,6 +12,19 @@ import java.util.concurrent.Executors
  * service both read it and both listen for changes, so whatever the wearer does —
  * type on the phone, listen on the phone, or listen on the glasses — the page and
  * the HUD catch up without polling.
+ *
+ * v0.2.0 makes it the owner of two more things:
+ *
+ * - **연속 듣기** ([setContinuous]): after each translation it waits
+ *   [ContinuousListen.COOLDOWN_MS] so the wearer can answer, then asks the same
+ *   microphone owner for the next listen — by itself, with no press. The owners
+ *   ([CoachSettingsActivity], [PocketMicService]) never know about the loop; they
+ *   only report what happened ([nothingHeard], [listenFailed], [noteListenCancelled],
+ *   and the outcome of [submitAudio]), and every report decides whether the loop
+ *   waits, listens again, or ends.
+ * - **the last few exchanges** ([recentTurns]) and the replies on screen, which ride
+ *   along with the next Gemini request so a continuation is understood as one
+ *   ([CoachStore.recentTurns] keeps them across a process restart).
  *
  * Everything that touches listeners runs on the main thread.
  */
@@ -30,6 +44,14 @@ object CoachRuntime {
     private var status = ""
     private var micPermissionNeeded = false
     private var phoneMicBlocked = false
+
+    /** The last finished exchanges, oldest first, at most [CoachTurn.MAX_TURNS]. */
+    private var recentTurns: List<CoachTurn> = emptyList()
+
+    /** The 연속 듣기 state machine; the handlers below turn its steps into work. */
+    private val continuous = ContinuousListen()
+    private var nextListen: Runnable? = null
+    private var watchdog: Runnable? = null
 
     /**
      * True while [CoachSettingsActivity] is on screen (set in onResume, cleared in
@@ -53,6 +75,7 @@ object CoachRuntime {
         if (ready) return
         store = CoachStore(context.applicationContext)
         result = store.lastResult
+        recentTurns = store.recentTurns
         ready = true
     }
 
@@ -72,6 +95,9 @@ object CoachRuntime {
             phoneMicBlocked = phoneMicBlocked,
             phoneScreenActive = phoneScreenActive(),
             pocketActive = pocketServiceActive(),
+            continuous = continuous.armed,
+            continuousWaiting = continuous.waiting,
+            conversationTurns = recentTurns.size,
         )
     }
 
@@ -88,6 +114,26 @@ object CoachRuntime {
     fun lastResult(): CoachResult? {
         ensureReady()
         return result
+    }
+
+    /** The exchanges that will travel with the next request, oldest first. */
+    fun conversation(): List<CoachTurn> {
+        ensureReady()
+        return recentTurns
+    }
+
+    /**
+     * \"대화 초기화\": forgets the context and the card on the glasses, so a new
+     * conversation (another shop, another day) starts clean.
+     */
+    fun clearConversation() {
+        ensureReady()
+        recentTurns = emptyList()
+        store.recentTurns = emptyList()
+        result = null
+        store.lastResult = null
+        status = "대화를 초기화했어요"
+        emit()
     }
 
     fun setListening(value: Boolean, message: String = "") {
@@ -127,6 +173,129 @@ object CoachRuntime {
         emit()
     }
 
+    // ---- 연속 듣기 -----------------------------------------------------------
+
+    /** True while the loop is on. */
+    fun continuousEnabled(): Boolean = ready && continuous.armed
+
+    /**
+     * Turns 연속 듣기 on or off from the glasses page, the HUD or the phone screen.
+     *
+     * On needs a microphone owner that can actually open: the pocket listener or the
+     * phone screen. Without one nothing would ever be recorded, so the switch stays
+     * off and the reason is what the glasses show. Off stops the recording it owns and
+     * cancels the next listen immediately.
+     */
+    fun setContinuous(on: Boolean): Boolean {
+        ensureReady()
+        if (!on) {
+            stopContinuous("연속 듣기를 껐어요")
+            return false
+        }
+        if (continuous.armed) return true
+        if (store.micSource != CoachMicSource.PHONE) {
+            status = "연속 듣기는 폰 마이크로만 됩니다 · 설정에서 마이크를 폰으로 바꿔 주세요"
+            emit()
+            return false
+        }
+        if (!hasMicrophoneOwner()) {
+            status = PhoneListenPolicy.MESSAGE_SCREEN_OFF
+            emit()
+            return false
+        }
+        continuous.arm(now())
+        status = MESSAGE_CONTINUOUS_ON
+        emit()
+        listenAgain()
+        return true
+    }
+
+    fun toggleContinuous(): Boolean = setContinuous(!continuous.armed)
+
+    /**
+     * Ends the loop: the pending listen is cancelled at once, and the recording that
+     * is open is closed the same way \"멈추기\" closes it (the sentence already spoken is
+     * still translated). Called by the wearer's own stop, by a failure only they can
+     * fix, and when the microphone owner goes away.
+     */
+    fun stopContinuous(reason: String = "", stopRecording: Boolean = true) {
+        ensureReady()
+        val wasArmed = continuous.armed
+        continuous.disarm(now())
+        cancelNext()
+        cancelWatchdog()
+        if (wasArmed && stopRecording) {
+            requestPocketStop()
+            requestPhoneStop()
+        }
+        if (reason.isNotBlank()) status = reason
+        if (wasArmed || reason.isNotBlank()) emit()
+    }
+
+    /** Asks for the next listen now — the first one after the switch, or after a cooldown. */
+    private fun listenAgain() {
+        cancelNext()
+        cancelWatchdog()
+        if (!continuous.armed) return
+        val started = when {
+            pocketServiceActive() -> requestPocketListen()
+            phoneScreenActive() -> requestPhoneListen()
+            else -> false
+        }
+        if (!started) {
+            stopContinuous(PhoneListenPolicy.MESSAGE_SCREEN_OFF)
+            return
+        }
+        continuous.onListenStarted()
+        armWatchdog()
+    }
+
+    private fun scheduleNext(delayMs: Long) {
+        cancelNext()
+        cancelWatchdog()
+        if (!continuous.armed) return
+        val runnable = Runnable {
+            nextListen = null
+            if (!continuous.armed) return@Runnable
+            if (!continuous.due(now())) return@Runnable
+            listenAgain()
+        }
+        nextListen = runnable
+        main.postDelayed(runnable, delayMs)
+    }
+
+    /**
+     * A listen that never opened (a press swallowed between the two main-loop hops)
+     * would otherwise leave the loop silent for good: one check, well after any real
+     * recording could still be running, asks again.
+     */
+    private fun armWatchdog() {
+        cancelWatchdog()
+        val runnable = Runnable {
+            watchdog = null
+            if (!continuous.armed) return@Runnable
+            if (listening || busy) return@Runnable
+            if (continuous.phase != ContinuousListen.Phase.LISTENING) return@Runnable
+            listenAgain()
+        }
+        watchdog = runnable
+        main.postDelayed(runnable, WATCHDOG_MS)
+    }
+
+    private fun cancelNext() {
+        nextListen?.let(main::removeCallbacks)
+        nextListen = null
+    }
+
+    private fun cancelWatchdog() {
+        watchdog?.let(main::removeCallbacks)
+        watchdog = null
+    }
+
+    private fun hasMicrophoneOwner(): Boolean = pocketServiceActive() || phoneScreenActive()
+
+    private fun now(): Long = SystemClock.elapsedRealtime()
+
     // ---- the phone screen as the owner of the phone microphone -------------
 
     /**
@@ -147,6 +316,12 @@ object CoachRuntime {
         if (active && phoneMicBlocked) {
             phoneMicBlocked = false
         }
+        // The screen was the ear the loop was using. Without pocket mode there is
+        // nothing left that may open the phone microphone, so the loop ends instead
+        // of waking into silence.
+        if (!active && continuous.armed && !pocketServiceActive()) {
+            stopContinuous(STOP_SCREEN_AWAY, stopRecording = false)
+        }
         emit()
     }
 
@@ -164,6 +339,12 @@ object CoachRuntime {
         ensureReady()
         val handler = phoneListen
         if (!phoneUiActive || handler == null) return false
+        if (continuous.armed) {
+            // A press (or the loop) starting a listen now makes any pending one moot.
+            cancelNext()
+            continuous.onListenStarted()
+            armWatchdog()
+        }
         // The request crosses one main-loop hop, so the screen may have paused in the
         // meantime: only the screen that asked may open the microphone.
         main.post { if (phoneUiActive && phoneListen === handler) runCatching { handler() } }
@@ -185,7 +366,7 @@ object CoachRuntime {
      * Called by [PocketMicService] when it starts and stops, with the two calls a
      * press on the glasses is handed to. While this is set the phone microphone
      * needs no screen at all: the wearer can put the phone in a pocket, screen off,
-     * and still press "듣기" on the glasses.
+     * and still press \"듣기\" on the glasses.
      */
     fun setPocketService(
         active: Boolean,
@@ -200,6 +381,9 @@ object CoachRuntime {
             // The screen no longer has to be the one holding the microphone.
             phoneMicBlocked = false
             micPermissionNeeded = false
+        } else if (continuous.armed && !phoneScreenActive()) {
+            // Pocket mode was the ear the loop was using; with it gone there is none.
+            stopContinuous(STOP_POCKET_AWAY, stopRecording = false)
         }
         emit()
     }
@@ -215,6 +399,11 @@ object CoachRuntime {
         ensureReady()
         val handler = pocketListen
         if (!pocketActive || handler == null) return false
+        if (continuous.armed) {
+            cancelNext()
+            continuous.onListenStarted()
+            armWatchdog()
+        }
         main.post { if (pocketActive && pocketListen === handler) runCatching { handler() } }
         return true
     }
@@ -228,6 +417,8 @@ object CoachRuntime {
         return true
     }
 
+    // ---- asking Gemini -------------------------------------------------------
+
     /** Asks Gemini for a translation and replies to [utterance]. */
     fun submit(utterance: String) {
         ensureReady()
@@ -236,14 +427,20 @@ object CoachRuntime {
             setStatus("들은 말이 비어 있어요")
             return
         }
-        if (!canAsk()) return
+        if (!canAsk()) {
+            stopIfKeyMissing()
+            return
+        }
         val key = store.apiKey
         val language = store.language
         val model = store.model
         val hint = store.hint
+        val replies = result?.replies.orEmpty()
+        val turns = recentTurns
+        if (continuous.armed) continuous.onRecorded()
         beginTranslation()
         worker.execute {
-            val outcome = GeminiClient.translate(key, model, language, spoken, hint)
+            val outcome = GeminiClient.translate(key, model, language, spoken, hint, replies, turns)
             finishTranslation(outcome)
         }
     }
@@ -251,23 +448,29 @@ object CoachRuntime {
     /**
      * Asks Gemini for a translation and replies to the recording [wavBytes] — the
      * phone microphone's own WAV from [PhoneAudioRecorder], with no recogniser in
-     * between. Everything the wearer sees ("번역 중…", the result, an error) is the
+     * between. Everything the wearer sees (\"번역 중…\", the result, an error) is the
      * same as [submit], on the glasses page, the HUD and the phone at once.
      */
     fun submitAudio(wavBytes: ByteArray) {
         ensureReady()
         if (wavBytes.size <= WavUtil.HEADER_BYTES) {
-            setListening(false, PhoneAudioRecorder.MESSAGE_NOTHING)
+            nothingHeard(PhoneAudioRecorder.MESSAGE_NOTHING)
             return
         }
-        if (!canAsk()) return
+        if (!canAsk()) {
+            stopIfKeyMissing()
+            return
+        }
         val key = store.apiKey
         val language = store.language
         val model = store.model
         val hint = store.hint
+        val replies = result?.replies.orEmpty()
+        val turns = recentTurns
+        if (continuous.armed) continuous.onRecorded()
         beginTranslation()
         worker.execute {
-            val outcome = GeminiClient.translateAudio(key, model, language, wavBytes, hint)
+            val outcome = GeminiClient.translateAudio(key, model, language, wavBytes, hint, replies, turns)
             finishTranslation(outcome)
         }
     }
@@ -275,7 +478,50 @@ object CoachRuntime {
     /** A listen that ended without a sentence says so wherever the wearer is looking. */
     fun nothingHeard(message: String = PhoneAudioRecorder.MESSAGE_NOTHING) {
         ensureReady()
-        setListening(false, message)
+        listening = false
+        status = message
+        if (continuous.armed) {
+            // Not a reason to end: the room was quiet. Show it, then listen again soon.
+            status = message + " · 다시 듣습니다"
+            scheduleNext(continuous.onNoSpeech(now()))
+        }
+        emit()
+    }
+
+    /**
+     * A listen that failed. While the loop runs this ends it — no API key, no
+     * microphone grant, a microphone another app holds: retrying every few seconds
+     * would just repeat the same message.
+     */
+    fun listenFailed(permissionMissing: Boolean, message: String) {
+        ensureReady()
+        if (permissionMissing) micPermissionNeeded = true
+        listening = false
+        if (continuous.armed) {
+            stopContinuous(message, stopRecording = false)
+        } else {
+            status = message
+            emit()
+        }
+    }
+
+    /**
+     * A recording was dropped without a result (the screen went away, the wearer left
+     * the app). The loop would otherwise wait for a translation that will never come.
+     */
+    fun noteListenCancelled() {
+        ensureReady()
+        listening = false
+        if (!continuous.armed) return
+        if (continuous.phase == ContinuousListen.Phase.TRANSLATING) return
+        scheduleNext(continuous.onNoSpeech(now()))
+        emit()
+    }
+
+    private fun stopIfKeyMissing() {
+        if (continuous.armed && store.apiKey.isBlank()) {
+            stopContinuous(KEY_MISSING, stopRecording = false)
+        }
     }
 
     private fun canAsk(): Boolean {
@@ -284,7 +530,7 @@ object CoachRuntime {
             return false
         }
         if (store.apiKey.isBlank()) {
-            setStatus("폰 설정에서 Gemini API 키를 먼저 저장해 주세요")
+            setStatus(KEY_MISSING)
             return false
         }
         return true
@@ -301,15 +547,54 @@ object CoachRuntime {
         main.post {
             busy = false
             val fresh = outcome.result
-            if (fresh != null) {
-                result = fresh
-                store.lastResult = fresh
-                status = ""
-            } else {
-                status = outcome.error ?: "번역하지 못했어요"
+            when {
+                fresh != null -> {
+                    result = fresh
+                    store.lastResult = fresh
+                    remember(fresh)
+                    status = ""
+                    if (continuous.armed) {
+                        // The card is up: hold the wearer's answering time, then listen again.
+                        status = ContinuousListen.MESSAGE_COOLDOWN
+                        scheduleNext(continuous.onResult(now()))
+                    }
+                }
+                outcome.ignored -> {
+                    // The wearer's own voice or a reply read aloud: leave the card alone.
+                    status = outcome.error ?: GeminiClient.MESSAGE_IGNORED
+                    if (continuous.armed) {
+                        status = GeminiClient.MESSAGE_IGNORED + " · " + ContinuousListen.MESSAGE_COOLDOWN
+                        scheduleNext(continuous.onIgnored(now()))
+                    }
+                }
+                else -> {
+                    val error = outcome.error ?: "번역하지 못했어요"
+                    status = error
+                    if (continuous.armed && GeminiClient.requiresUserFix(error)) {
+                        stopContinuous(error, stopRecording = false)
+                    } else if (continuous.armed) {
+                        // Just noise: nothing to read, come back to listening quickly.
+                        status = error + " · 다시 듣습니다"
+                        scheduleNext(continuous.onNoSpeech(now()))
+                    }
+                }
             }
             emit()
         }
+    }
+
+    /** Adds the finished exchange to the context the next request carries. */
+    private fun remember(fresh: CoachResult) {
+        if (fresh.original.isBlank() && fresh.translation.isBlank()) return
+        val turns = CoachTurn.trimmed(
+            recentTurns + CoachTurn(
+                other = fresh.original.trim(),
+                translation = fresh.translation.trim(),
+                at = System.currentTimeMillis(),
+            ),
+        )
+        recentTurns = turns
+        store.recentTurns = turns
     }
 
     private fun ensureReady() {
@@ -328,4 +613,20 @@ object CoachRuntime {
         val snapshot = state()
         listeners.forEach { listener -> runCatching { listener(snapshot) } }
     }
+
+    /** Status line the moment the switch goes on. */
+    const val MESSAGE_CONTINUOUS_ON =
+        "연속 듣기 켜짐 · 말이 끝나면 대답할 시간을 주고 다시 듣습니다"
+
+    /** The ear the loop was using went away (phone screen paused). */
+    const val STOP_SCREEN_AWAY =
+        "폰 화면이 꺼져 연속 듣기를 멈췄어요 · 주머니 대기를 켜면 화면 없이도 계속 듣습니다"
+
+    /** The ear the loop was using went away (pocket mode ended). */
+    const val STOP_POCKET_AWAY = "주머니 대기를 껐어요 · 연속 듣기도 멈췄어요"
+
+    private const val KEY_MISSING = "폰 설정에서 Gemini API 키를 먼저 저장해 주세요"
+
+    /** Longest a listen may sit with nothing recorded before the loop asks again. */
+    private const val WATCHDOG_MS = 20_000L
 }

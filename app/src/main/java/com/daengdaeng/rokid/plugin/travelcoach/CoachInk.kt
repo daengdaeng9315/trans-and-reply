@@ -16,7 +16,7 @@ import org.json.JSONObject
 object CoachInk {
     const val PAGE = """
 <script type="application/json" def>
-{"data":{"mic":"듣기 · 폰 마이크","st":"","tr":"","src":"","ctx":"","empty":true,"replies":[]}}
+{"data":{"mic":"듣기 · 폰 마이크","auto":"연속 켜기","st":"","tr":"","src":"","ctx":"","empty":true,"replies":[]}}
 </script>
 <page>
   <view class="page">
@@ -43,6 +43,9 @@ object CoachInk {
     <view class="bar">
       <view class="btn" bindtap="listen">
         <text class="btn-t">{{ mic }}</text>
+      </view>
+      <view class="btn" bindtap="auto">
+        <text class="btn-t">{{ auto }}</text>
       </view>
       <view class="btn ghost" bindtap="close">
         <text class="btn-ghost">닫기</text>
@@ -221,8 +224,16 @@ object CoachInk {
                 append(state.status)
             }
         }
+        // v0.2.0: the bar's middle button is the 연속 듣기 switch, so the loop can be
+        // stopped from the HUD without leaving it.
+        val auto = when {
+            state.continuous && state.continuousWaiting -> "대답 시간…"
+            state.continuous -> "연속 끄기"
+            else -> "연속 켜기"
+        }
         return JSONObject()
             .put("mic", mic)
+            .put("auto", auto)
             .put("st", clip(status, 60))
             .put("tr", result?.translation.orEmpty().ifBlank { "듣기를 눌러 보세요" })
             .put("src", result?.original.orEmpty())

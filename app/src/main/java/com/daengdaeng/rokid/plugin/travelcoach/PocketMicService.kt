@@ -102,8 +102,8 @@ class PocketMicService : Service() {
             return@safely
         }
         if (!PhoneAudioRecorder.hasPermission(this)) {
-            CoachRuntime.setMicPermissionNeeded(true)
-            CoachRuntime.nothingHeard(PhoneAudioRecorder.MESSAGE_PERMISSION)
+            // A grant only the wearer can give: end the loop here rather than retrying.
+            CoachRuntime.listenFailed(true, PhoneAudioRecorder.MESSAGE_PERMISSION)
             return@safely
         }
         CoachRuntime.setMicPermissionNeeded(false)
@@ -126,8 +126,7 @@ class PocketMicService : Service() {
             onFailed = { failure ->
                 listening = false
                 recorder = null
-                CoachRuntime.setMicPermissionNeeded(failure.permissionMissing)
-                CoachRuntime.setListening(false, failure.message)
+                CoachRuntime.listenFailed(failure.permissionMissing, failure.message)
             },
         )
         recorder = session
@@ -155,7 +154,7 @@ class PocketMicService : Service() {
             Log.e(TAG, "$where 실패 · " + CrashReport.summary(null, t), t)
             recorder = null
             listening = false
-            runCatching { CoachRuntime.setListening(false, "주머니 대기에서 듣지 못했어요 · 다시 눌러 주세요") }
+            runCatching { CoachRuntime.listenFailed(false, "주머니 대기에서 듣지 못했어요 · 다시 눌러 주세요") }
         }
     }
 

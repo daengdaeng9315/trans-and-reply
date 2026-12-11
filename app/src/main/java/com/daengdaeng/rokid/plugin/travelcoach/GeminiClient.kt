@@ -20,7 +20,16 @@ import java.util.Base64
  *   Gemini both hear and translate it in the same call. That is the v0.1.6 phone
  *   path: the app records with [PhoneAudioRecorder] and never asks the phone's
  *   speech service anything, so a stuck `SpeechRecognizer` cannot leave the
- *   wearer on "듣는 중…".
+ *   wearer on \"듣는 중…\".
+ *
+ * v0.2.0 adds two things the continuous loop needs, both inside the same request:
+ *
+ * - [turns] — the last few finished exchanges, so a continuation is read as one;
+ * - [replies] — the replies already on screen. With 연속 듣기 the phone is
+ *   listening again while the wearer answers, so the model is told to recognise the
+ *   wearer's own voice (Korean, or one of those replies read aloud) and answer
+ *   `{\"ignored\": true}` instead of translating it. That answer is
+ *   [Outcome.ignored], and the glasses keep the card they already show.
  *
  * Blocking: call it off the main thread.
  */
@@ -44,7 +53,20 @@ object GeminiClient {
 
     /** Shown when the recording held no speech at all, so nothing was invented. */
     const val MESSAGE_NO_SPEECH = "아무 말도 들리지 않았어요 · 주변 잡음만 녹음된 것 같아요"
-    data class Outcome(val result: CoachResult?, val error: String?)
+
+    /** Shown instead of a card when the recording was the wearer's own voice. */
+    const val MESSAGE_IGNORED = "내 목소리·읽은 대답이라 넘어갑니다"
+
+    data class Outcome(
+        val result: CoachResult?,
+        val error: String?,
+        /**
+         * True when the model recognised the wearer's own voice or one of the
+         * suggested replies and deliberately answered nothing. The screen stays as
+         * it was; the loop just waits and listens again.
+         */
+        val ignored: Boolean = false,
+    )
 
     fun translate(
         apiKey: String,
@@ -52,10 +74,12 @@ object GeminiClient {
         language: CoachLanguage,
         utterance: String,
         hint: String,
+        replies: List<CoachReply> = emptyList(),
+        turns: List<CoachTurn> = emptyList(),
     ): Outcome {
         val spoken = utterance.trim()
         if (spoken.isEmpty()) return Outcome(null, "들은 말이 비어 있어요")
-        return send(apiKey, model, textBody(language, spoken, hint), language, spoken)
+        return send(apiKey, model, textBody(language, spoken, hint, replies, turns), language, spoken)
     }
 
     /**
@@ -68,14 +92,23 @@ object GeminiClient {
         language: CoachLanguage,
         wavBytes: ByteArray,
         hint: String,
+        replies: List<CoachReply> = emptyList(),
+        turns: List<CoachTurn> = emptyList(),
     ): Outcome {
         if (wavBytes.size <= WavUtil.HEADER_BYTES) return Outcome(null, "들은 소리가 비어 있어요")
-        return send(apiKey, model, audioBody(language, wavBytes, hint), language, "")
+        return send(apiKey, model, audioBody(language, wavBytes, hint, replies, turns), language, "")
     }
 
     /** The text request: one `text` part carrying the other person's sentence. */
-    internal fun textBody(language: CoachLanguage, utterance: String, hint: String): JSONObject {
+    internal fun textBody(
+        language: CoachLanguage,
+        utterance: String,
+        hint: String,
+        replies: List<CoachReply> = emptyList(),
+        turns: List<CoachTurn> = emptyList(),
+    ): JSONObject {
         val userText = buildString {
+            contextBlock(turns, replies)?.let { append(it).append('\n') }
             append("Utterance: \"")
             append(utterance.replace("\"", "'"))
             append("\"")
@@ -92,7 +125,13 @@ object GeminiClient {
     }
 
     /** The audio request: the instruction, then the recording itself as inline data. */
-    internal fun audioBody(language: CoachLanguage, wavBytes: ByteArray, hint: String): JSONObject {
+    internal fun audioBody(
+        language: CoachLanguage,
+        wavBytes: ByteArray,
+        hint: String,
+        replies: List<CoachReply> = emptyList(),
+        turns: List<CoachTurn> = emptyList(),
+    ): JSONObject {
         val instruction = buildString {
             append(AUDIO_INSTRUCTION)
             if (hint.isNotBlank()) {
@@ -100,6 +139,7 @@ object GeminiClient {
                 append(hint.trim())
                 append(". Write the replies for that scene.")
             }
+            contextBlock(turns, replies)?.let { append(' ').append(it) }
         }
         val parts = JSONArray()
             .put(JSONObject().put("text", instruction))
@@ -112,6 +152,39 @@ object GeminiClient {
                 ),
             )
         return body(parts = parts, language = language)
+    }
+
+    /**
+     * The block both paths carry before the utterance: the last finished exchanges
+     * and the replies already on screen. Null when there is nothing to say, so a
+     * first sentence travels exactly as it did in v0.1.9.
+     */
+    internal fun contextBlock(turns: List<CoachTurn>, replies: List<CoachReply>): String? {
+        if (turns.isEmpty() && replies.isEmpty()) return null
+        return buildString {
+            if (turns.isNotEmpty()) {
+                append("Recent conversation, oldest first (context only, already translated): ")
+                turns.forEachIndexed { index, turn ->
+                    if (index > 0) append(" | ")
+                    append("${turn.other} → ${turn.translation}")
+                }
+                append(". ")
+            }
+            if (replies.isNotEmpty()) {
+                append("Replies already shown to the traveller (the traveller may be reading one of these aloud right now): ")
+                replies.forEachIndexed { index, reply ->
+                    if (index > 0) append(" | ")
+                    append("\"${reply.text}\"")
+                    if (reply.pronunciation.isNotBlank()) append(" [${reply.pronunciation}]")
+                    if (reply.korean.isNotBlank()) append(" = ${reply.korean}")
+                }
+                append(". ")
+            }
+            append(
+                "If what comes next is Korean, or is one of those replies being read aloud, " +
+                    "it is the traveller speaking, not the other person: answer ignored.",
+            )
+        }
     }
 
     private fun body(parts: JSONArray, language: CoachLanguage): JSONObject = JSONObject()
@@ -138,7 +211,7 @@ object GeminiClient {
         )
 
     /** The one system prompt both paths share. */
-    private fun instruction(language: CoachLanguage): String = buildString {
+    internal fun instruction(language: CoachLanguage): String = buildString {
         append("You are a live conversation coach for a Korean traveller. ")
         append("The traveller speaks Korean and does not speak ")
         append(language.promptName)
@@ -147,6 +220,7 @@ object GeminiClient {
         append(" — either as text or as a short audio recording of that person speaking. ")
         append("Answer with ONE JSON object and nothing else — no markdown, no code fence, no commentary — with these keys:\n")
         append("{\n")
+        append("  \"ignored\": true only when the utterance is not the other person — see the ignore rules — otherwise false,\n")
         append("  \"original\": the utterance as heard, cleaned up, same language, at most 60 characters,\n")
         append("  \"translation\": natural Korean translation of the utterance,\n")
         append("  \"context\": one short Korean sentence guessing what the other person wants or what is happening, at most 40 characters,\n")
@@ -158,15 +232,31 @@ object GeminiClient {
         append("              \"kind\": one of \"yes\", \"no\", \"answer\", \"ask\", \"thanks\"},\n")
         append("  \"tip\": one short Korean tip about manners or wording, at most 40 characters, or \"\"\n")
         append("}\n")
+        append(
+            "Ignore rules (highest priority, because the phone keeps listening while the traveller answers): " +
+                "return {\"ignored\": true, \"original\": \"\", \"translation\": \"\", \"replies\": [], \"tip\": \"\"} " +
+                "whenever the utterance is Korean or any other language the traveller speaks rather than " +
+                language.promptName,
+        )
+        append(", or is one of the replies you already suggested being read aloud (or a close attempt at one), ")
+        append("or is only noise, rustling, breathing or silence. Never translate the traveller's own words, ")
+        append("never answer the traveller's question, and never reuse the previous translation in that case. ")
         append("Rules: the first reply must directly answer the utterance if it is a question. ")
         append("Include a simple yes and no reply when the utterance is a yes/no question. ")
         append("If a scene hint is given, fit the replies to it. ")
+        append("If a previous exchange is given, treat the new utterance as the next line of the same conversation ")
+        append("and keep the replies consistent with what was already said. ")
         append("If the audio is unclear, still give your best guess instead of refusing. ")
         append("If you hear no speech at all — only noise, rustling or silence — return empty original and translation with no replies instead of inventing an utterance. ")
         append("Write pronunciation in Hangul syllables only, no Roman letters. ")
         append("Never add fields, never nest replies, never use markdown.")
     }
 
+    /**
+     * Runs one request and turns the HTTP answer into an [Outcome]. Kept separate from
+     * [parseAnswer] so the tests can feed a canned Gemini body (an ignored one
+     * included) without a network.
+     */
     private fun send(
         apiKey: String,
         model: String,
@@ -194,24 +284,7 @@ object GeminiClient {
             if (status !in 200..299) {
                 return Outcome(null, describeError(status, raw))
             }
-            val text = extractText(raw)
-                ?: return Outcome(null, "Gemini 응답을 읽지 못했어요. 모델 이름을 확인해 주세요")
-            val jsonText = extractJsonObject(text)
-                ?: return Outcome(null, "Gemini가 JSON이 아닌 답을 보냈어요. 다시 시도해 주세요")
-            val json = runCatching { JSONObject(jsonText) }.getOrNull()
-                ?: return Outcome(null, "Gemini 응답을 해석하지 못했어요")
-            json.put("lang", language.code)
-            if (noSpeechHeard(json, fallbackOriginal)) return Outcome(null, MESSAGE_NO_SPEECH)
-            val base = CoachResult.fromJson(json)
-                ?: return Outcome(null, "Gemini 응답에 번역이 없었어요")
-            Outcome(
-                base.copy(
-                    language = language,
-                    original = base.original.ifBlank { fallbackOriginal },
-                    createdAt = System.currentTimeMillis(),
-                ),
-                null,
-            )
+            parseAnswer(raw, language, fallbackOriginal)
         } catch (error: Exception) {
             Outcome(null, "Gemini 연결 실패: ${error.javaClass.simpleName}")
         } finally {
@@ -220,14 +293,56 @@ object GeminiClient {
     }
 
     /**
+     * The body of a 200 answer: either a new card, an `ignored` answer (the wearer's
+     * own voice) or an error in words.
+     */
+    internal fun parseAnswer(raw: String, language: CoachLanguage, fallbackOriginal: String): Outcome {
+        val text = extractText(raw)
+            ?: return Outcome(null, "Gemini 응답을 읽지 못했어요. 모델 이름을 확인해 주세요")
+        val jsonText = extractJsonObject(text)
+            ?: return Outcome(null, "Gemini가 JSON이 아닌 답을 보냈어요. 다시 시도해 주세요")
+        val json = runCatching { JSONObject(jsonText) }.getOrNull()
+            ?: return Outcome(null, "Gemini 응답을 해석하지 못했어요")
+        json.put("lang", language.code)
+        if (ignoredAnswer(json)) return Outcome(null, MESSAGE_IGNORED, ignored = true)
+        if (noSpeechHeard(json, fallbackOriginal)) return Outcome(null, MESSAGE_NO_SPEECH)
+        val base = CoachResult.fromJson(json)
+            ?: return Outcome(null, "Gemini 응답에 번역이 없었어요")
+        return Outcome(
+            base.copy(
+                language = language,
+                original = base.original.ifBlank { fallbackOriginal },
+                createdAt = System.currentTimeMillis(),
+            ),
+            null,
+        )
+    }
+
+    /** True when the model answered `ignored` (with or without a stray translation). */
+    internal fun ignoredAnswer(json: JSONObject): Boolean = json.optBoolean("ignored", false)
+
+    /**
      * True when a request that carried only a recording came back saying it heard no
      * words — the answer the audio prompt asks for over noise or silence. A typed
-     * utterance is never "nothing": there [fallbackOriginal] is that sentence.
+     * utterance is never \"nothing\": there [fallbackOriginal] is that sentence.
      */
     internal fun noSpeechHeard(json: JSONObject, fallbackOriginal: String): Boolean =
         fallbackOriginal.isBlank() &&
             json.optString("original").isBlank() &&
             json.optString("translation").isBlank()
+
+    /**
+     * True when an error is one the wearer has to fix, so 연속 듣기 must end instead of
+     * retrying every few seconds: no key, no grant, a refused key, a wrong model name
+     * or the free quota. \"아무 말도 들리지 않았어요\" is not one of them — that is just
+     * a quiet room, and the loop carries on.
+     */
+    fun requiresUserFix(error: String?): Boolean {
+        if (error.isNullOrBlank()) return false
+        if (error == MESSAGE_NO_SPEECH || error == MESSAGE_IGNORED) return false
+        if (error == "아무 말도 들리지 않았어요") return false
+        return true
+    }
 
     private fun readAll(stream: java.io.InputStream): String =
         BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText() }

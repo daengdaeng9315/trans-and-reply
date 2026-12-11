@@ -146,6 +146,57 @@ data class CoachResult(
     }
 }
 
+/**
+ * One finished exchange — what the other person said and its Korean translation —
+ * kept for the next few turns so "그거 두 개 주세요" after "500円です" is read as a
+ * continuation instead of a sentence out of nowhere.
+ *
+ * Only the two lines the wearer already saw are kept: no audio, no replies, nothing
+ * that would grow the request or outlive the conversation.
+ */
+data class CoachTurn(
+    val other: String,
+    val translation: String,
+    val at: Long = 0L,
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("o", other)
+        .put("t", translation)
+        .put("at", at)
+
+    companion object {
+        /** How many past exchanges travel with a request (the brief's "3~5턴"): 4. */
+        const val MAX_TURNS = 4
+
+        fun fromJson(json: JSONObject): CoachTurn? {
+            val other = json.optString("o").trim()
+            val translation = json.optString("t").trim()
+            if (other.isEmpty() && translation.isEmpty()) return null
+            return CoachTurn(other, translation, json.optLong("at", 0L))
+        }
+
+        fun listToJson(turns: List<CoachTurn>): String = JSONArray().apply {
+            turns.forEach { put(it.toJson()) }
+        }.toString()
+
+        fun listFromJson(raw: String?): List<CoachTurn> {
+            if (raw.isNullOrBlank()) return emptyList()
+            return runCatching {
+                val array = JSONArray(raw)
+                val turns = mutableListOf<CoachTurn>()
+                for (index in 0 until minOf(array.length(), MAX_TURNS)) {
+                    array.optJSONObject(index)?.let { item -> fromJson(item)?.let(turns::add) }
+                }
+                turns
+            }.getOrDefault(emptyList())
+        }
+
+        /** Drops the oldest exchanges so a list never grows past [MAX_TURNS]. */
+        fun trimmed(turns: List<CoachTurn>): List<CoachTurn> =
+            if (turns.size <= MAX_TURNS) turns else turns.takeLast(MAX_TURNS)
+    }
+}
+
 /** Everything the glasses and the phone shape their UI from. */
 data class CoachState(
     val result: CoachResult?,
@@ -174,4 +225,10 @@ data class CoachState(
      * pocket.
      */
     val pocketActive: Boolean = false,
+    /** True while 연속 듣기 (v0.2.0) is on: a listen follows each translation by itself. */
+    val continuous: Boolean = false,
+    /** True during the 3.5 s after a translation, when the wearer is answering. */
+    val continuousWaiting: Boolean = false,
+    /** How many past exchanges the next request carries as context. */
+    val conversationTurns: Int = 0,
 )

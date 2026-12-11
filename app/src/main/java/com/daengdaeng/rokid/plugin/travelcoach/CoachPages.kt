@@ -26,6 +26,9 @@ object CoachPages {
     const val ACTION_STOP = "stop"
     const val ACTION_HUD = "hud"
 
+    /** v0.2.0: one press turns 연속 듣기 on or off from the glasses. */
+    const val ACTION_AUTO = "auto"
+
     /**
      * The one-press way out when the OS refused the phone microphone: listen with
      * the glasses mic instead, without sending the wearer into the phone's settings.
@@ -50,6 +53,8 @@ object CoachPages {
             id = "listen",
             label = if (state.listening) "듣는 중… 멈추기" else "상대방 말 듣기",
             sub = when {
+                state.listening && state.continuous ->
+                    "말이 끝나면 번역하고, 대답할 시간을 준 뒤 다시 듣습니다"
                 state.listening -> "말이 끝나면 자동으로 번역합니다"
                 state.micSource == CoachMicSource.PHONE && state.micPermissionNeeded ->
                     "폰 설정에서 마이크 권한을 먼저 허용해 주세요"
@@ -62,6 +67,23 @@ object CoachPages {
                 else -> "${state.micSource.shortLabel}로 ${language.sayWord}를 듣습니다 · 한 번 누르고 이야기하세요"
             },
             target = PageTarget.Action(if (state.listening) ACTION_STOP else ACTION_LISTEN),
+        )
+
+        // v0.2.0: the switch is always one press away — on the page, in the HUD and on
+        // the phone — so the wearer can stop the loop without hunting for settings.
+        rows += PageRow(
+            id = "auto",
+            label = if (state.continuous) "연속 듣기 끄기" else "연속 듣기 켜기",
+            sub = when {
+                state.continuous && state.continuousWaiting ->
+                    ContinuousListen.MESSAGE_COOLDOWN + " · 누르면 멈춥니다"
+                state.continuous ->
+                    "켜짐 · 말이 끝나면 번역하고 3.5초 뒤 다시 듣습니다 · 내 목소리는 넘어갑니다"
+                state.micSource == CoachMicSource.GLASSES ->
+                    "폰 마이크에서 동작합니다 · 설정에서 마이크를 폰으로 바꿔 주세요"
+                else -> "한 번 켜 두면 상대 말이 끝날 때마다 자동으로 다시 듣습니다"
+            },
+            target = PageTarget.Action(ACTION_AUTO),
         )
 
         if (!state.listening && state.micSource == CoachMicSource.PHONE && state.phoneMicBlocked) {
@@ -94,6 +116,12 @@ object CoachPages {
             NexusPageActionSpec(
                 id = if (state.listening) ACTION_STOP else ACTION_LISTEN,
                 label = if (state.listening) "멈추기" else "듣기",
+                kind = NexusPageActionKind.PLUGIN,
+                confirm = false,
+            ),
+            NexusPageActionSpec(
+                id = ACTION_AUTO,
+                label = if (state.continuous) "연속 끄기" else "연속 켜기",
                 kind = NexusPageActionKind.PLUGIN,
                 confirm = false,
             ),
@@ -168,6 +196,7 @@ object CoachPages {
                     PageFact("state", "상태", when {
                         state.busy -> "번역 중"
                         state.listening -> "듣는 중"
+                        state.continuousWaiting -> "대답 시간"
                         else -> "대기"
                     }),
                 ),

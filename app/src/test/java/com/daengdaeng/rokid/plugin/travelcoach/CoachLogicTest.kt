@@ -2,6 +2,7 @@ package com.daengdaeng.rokid.plugin.travelcoach
 
 import com.anezium.rokidbus.client.plugin.NexusPage
 import com.anezium.rokidbus.shared.PageBody
+import com.anezium.rokidbus.shared.PageTarget
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -38,6 +39,8 @@ class CoachLogicTest {
         phoneScreenActive: Boolean = false,
         pocketActive: Boolean = false,
         result: CoachResult? = null,
+        continuous: Boolean = false,
+        continuousWaiting: Boolean = false,
     ) = CoachState(
         result = result,
         language = CoachLanguage.JAPANESE,
@@ -49,6 +52,8 @@ class CoachLogicTest {
         phoneMicBlocked = phoneMicBlocked,
         phoneScreenActive = phoneScreenActive,
         pocketActive = pocketActive,
+        continuous = continuous,
+        continuousWaiting = continuousWaiting,
     )
 
     // ---- where a listen press may go ---------------------------------------
@@ -114,20 +119,46 @@ class CoachLogicTest {
     // ---- page --------------------------------------------------------------
 
     @Test
-    fun `a fresh page offers listen and nothing else to answer with`() {
+    fun `a fresh page offers listen and the continuous switch, nothing else`() {
         val page = CoachPages.page(state(), revision = 7) as NexusPage.Content
         assertEquals(7L, page.revision)
         assertTrue(page.live)
         val rows = (page.body as PageBody.Summary).items
-        assertEquals(listOf("listen"), rows.map { it.id })
-        assertEquals(listOf(CoachPages.ACTION_LISTEN), page.actions.map { it.id })
+        assertEquals(listOf("listen", "auto"), rows.map { it.id })
+        assertEquals(listOf(CoachPages.ACTION_LISTEN, CoachPages.ACTION_AUTO), page.actions.map { it.id })
+    }
+
+    @Test
+    fun `every row action is one of the page's actions`() {
+        // The hub rejects a page whose row points at an action the page does not list
+        // (`INVALID_PAGE`), and the glasses then show nothing at all. Check it for the
+        // states that build the most rows.
+        val states = listOf(
+            state(),
+            state(phoneMicBlocked = true),
+            state(listening = true),
+            state(result = result()),
+            state(result = result(), continuous = true, continuousWaiting = true),
+            state(micSource = CoachMicSource.GLASSES, phoneMicBlocked = true, result = result()),
+        )
+        states.forEachIndexed { index, snapshot ->
+            val page = CoachPages.page(snapshot, revision = index.toLong()) as NexusPage.Content
+            val declared = page.actions.map { it.id }.toSet()
+            val targets = (page.body as PageBody.Summary).items.mapNotNull { row ->
+                val target = row.target
+                if (target is PageTarget.Action) target.actionId else null
+            }
+            assertTrue("state $index points at an undeclared action", declared.containsAll(targets))
+            // And the other way round is fine too, but every action must be reachable.
+            assertEquals(targets.toSet(), declared)
+        }
     }
 
     @Test
     fun `a refused phone mic adds the glasses-mic row and action`() {
         val page = CoachPages.page(state(phoneMicBlocked = true), revision = 8) as NexusPage.Content
         val rows = (page.body as PageBody.Summary).items
-        assertEquals(listOf("listen", "listen_glasses"), rows.map { it.id })
+        assertEquals(listOf("listen", "auto", "listen_glasses"), rows.map { it.id })
         assertTrue(page.actions.any { it.id == CoachPages.ACTION_LISTEN_GLASSES })
         // The page says what to do instead of leaving the wearer with a silent listen.
         assertTrue((page.body as PageBody.Summary).text.orEmpty().contains("안경 마이크"))
@@ -141,7 +172,7 @@ class CoachLogicTest {
         val listen = body.items.first { it.id == "listen" }
         assertTrue(listen.sub.orEmpty().contains("폰에서 여행 코치 화면이나 '주머니 대기'를"))
         // Before a press the page stays short: the glasses-mic row comes with the refusal.
-        assertEquals(listOf("listen"), body.items.map { it.id })
+        assertEquals(listOf("listen", "auto"), body.items.map { it.id })
         assertTrue(body.facts.any { it.id == "phone" && it.value == "꺼짐" })
     }
 
@@ -171,7 +202,7 @@ class CoachLogicTest {
     @Test
     fun `listening replaces listen with stop`() {
         val page = CoachPages.page(state(listening = true), revision = 9) as NexusPage.Content
-        assertEquals(listOf(CoachPages.ACTION_STOP), page.actions.map { it.id })
+        assertEquals(listOf(CoachPages.ACTION_STOP, CoachPages.ACTION_AUTO), page.actions.map { it.id })
         assertFalse(page.actions.any { it.id == CoachPages.ACTION_LISTEN_GLASSES })
     }
 
@@ -182,18 +213,19 @@ class CoachLogicTest {
             revision = 10,
         ) as NexusPage.Content
         val rows = (page.body as PageBody.Summary).items
-        assertEquals(listOf("listen"), rows.map { it.id })
+        // The page still offers the continuous switch, but never the phone-mic way out.
+        assertEquals(listOf("listen", "auto"), rows.map { it.id })
     }
 
     @Test
     fun `a result adds one row per reply, meaning and reading on top, sentence below`() {
         val page = CoachPages.page(state(result = result()), revision = 11) as NexusPage.Content
         val rows = (page.body as PageBody.Summary).items
-        assertEquals(listOf("listen", "r0", "r1", "r2", "hud"), rows.map { it.id })
+        assertEquals(listOf("listen", "auto", "r0", "r1", "r2", "hud"), rows.map { it.id })
         // v0.1.9: the big bold label carries the Korean meaning and its reading;
         // the small line carries only the sentence in the other language.
-        assertEquals("뜻 (발음)", rows[1].label)
-        assertEquals("はい", rows[1].sub)
+        assertEquals("뜻 (발음)", rows[2].label)
+        assertEquals("はい", rows[2].sub)
         assertEquals("이거 얼마예요?", (page.body as PageBody.Summary).primary)
         assertEquals("これ、いくらですか？", (page.body as PageBody.Summary).secondary)
     }
@@ -221,8 +253,8 @@ class CoachLogicTest {
             revision = 12,
         ) as NexusPage.Content
         val rows = (page.body as PageBody.Summary).items
-        assertEquals("네 (하이)", rows[1].label)
-        assertNull(rows[1].sub)
+        assertEquals("네 (하이)", rows[2].label)
+        assertNull(rows[2].sub)
     }
 
     @Test
