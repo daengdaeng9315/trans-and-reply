@@ -213,11 +213,16 @@ object CoachInk {
         val mic = when {
             state.listening -> "멈추기 · " + state.micSource.shortLabel
             state.micSource == CoachMicSource.PHONE && state.phoneMicBlocked -> "듣기 · 안경 마이크"
+            state.micSource == CoachMicSource.INTERNAL && !state.internalActive -> "듣기 · 폰에서 켜기"
             else -> "듣기 · " + state.micSource.shortLabel
         }
         val status = buildString {
             if (state.micSource == CoachMicSource.PHONE && state.phoneMicBlocked && !state.listening) {
                 append(PhoneListenPolicy.MESSAGE_SCREEN_OFF)
+            }
+            if (state.micSource == CoachMicSource.INTERNAL && !state.internalActive && !state.listening) {
+                if (isNotEmpty()) append(" · ")
+                append(InternalAudioSupport.MESSAGE_NEEDS_CONSENT)
             }
             if (state.status.isNotBlank()) {
                 if (isNotEmpty()) append(" · ")

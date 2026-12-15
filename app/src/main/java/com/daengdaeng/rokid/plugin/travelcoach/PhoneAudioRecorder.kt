@@ -3,6 +3,7 @@ package com.daengdaeng.rokid.plugin.travelcoach
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Handler
@@ -11,7 +12,7 @@ import android.os.SystemClock
 import android.util.Log
 
 /**
- * Why one listen ended without a sentence. [detail] is the exact cause
+ * Why the recorded audio failed. [detail] is the exact cause
  * (`where · ExceptionName: message @ File.kt:line`) so the settings screen can show
  * what actually broke, and [permissionMissing] says the missing grant is the thing
  * to fix first.
@@ -23,8 +24,37 @@ data class PhoneAudioFailure(
 )
 
 /**
- * The phone's own microphone, recorded as plain PCM with Android's standard
- * [AudioRecord] — no `SpeechRecognizer`, no vendor recognition service.
+ * Opens the [AudioRecord] one listen reads from. The default is the phone's
+ * microphone ([MicAudioRecordOpener]); v0.2.2 also opens phone *playback*
+ * ([PlaybackCaptureOpener]) with the wearer's `MediaProjection` token, so both ears
+ * share this whole recorder — the same level gate, the same amplification, the same
+ * WAV handed to Gemini.
+ */
+fun interface AudioRecordOpener {
+    fun open(bufferBytes: Int): AudioRecord
+}
+
+/** The phone's own microphone: the plain ambient source the Rokid translator uses. */
+object MicAudioRecordOpener : AudioRecordOpener {
+    override fun open(bufferBytes: Int): AudioRecord = AudioRecord(
+        // MIC, not VOICE_RECOGNITION (v0.1.7): on Samsung phones the recognition
+        // source runs with automatic gain control off and a low-sensitivity
+        // near-field pick-up, so a person a metre away, a speaker or a phone in a
+        // pocket was recorded far too quietly for either the level gate or Gemini to
+        // make a sentence of it. MIC is the plain ambient capture the Rokid
+        // translator app uses.
+        MediaRecorder.AudioSource.MIC,
+        PhoneAudioRecorder.SAMPLE_RATE,
+        AudioFormat.CHANNEL_IN_MONO,
+        AudioFormat.ENCODING_PCM_16BIT,
+        bufferBytes,
+    )
+}
+
+/**
+ * The phone's own microphone — or, since v0.2.2, what the phone itself is playing —
+ * recorded as plain PCM with Android's standard [AudioRecord]: no `SpeechRecognizer`,
+ * no vendor recognition service.
  *
  * v0.1.5 bounded Android's [android.speech.SpeechRecognizer] from every side and it
  * still stayed on "듣는 중…" on the wearer's Samsung phone without ever delivering a
@@ -42,8 +72,17 @@ data class PhoneAudioFailure(
  * looper, and no entry point — [start], [finishNow], [cancel], the read loop, the
  * callback itself — may throw into the caller. A `Throwable` anywhere becomes one
  * [onFailed].
+ *
+ * [opener], [gate] and the three messages are the only things a different ear
+ * changes; the phone microphone passes the defaults, so its behaviour is exactly
+ * v0.2.1's.
  */
 class PhoneAudioRecorder(
+    private val opener: AudioRecordOpener = MicAudioRecordOpener,
+    private val gate: ListenGate = ListenGate(),
+    private val startMessage: String = MESSAGE_START,
+    private val permissionMessage: String = MESSAGE_PERMISSION,
+    private val nothingMessage: String = MESSAGE_NOTHING,
     private val onStarted: () -> Unit = {},
     private val onRecorded: (ByteArray) -> Unit,
     private val onNothing: (String) -> Unit,
@@ -51,7 +90,6 @@ class PhoneAudioRecorder(
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val pcm = PcmBuffer()
-    private val gate = ListenGate()
 
     private val lock = Any()
     private var thread: Thread? = null
@@ -75,7 +113,7 @@ class PhoneAudioRecorder(
     val recordedMs: Int
         get() = WavUtil.durationMs(pcm.size)
 
-    /** Opens the microphone and starts listening. A second call while recording is ignored. */
+    /** Opens the audio source and starts listening. A second call while recording is ignored. */
     fun start() {
         synchronized(lock) {
             if (thread != null) return
@@ -119,37 +157,25 @@ class PhoneAudioRecorder(
             val minBuffer = AudioRecord.getMinBufferSize(SAMPLE_RATE, CHANNEL_IN_MONO, ENCODING_PCM_16BIT)
             if (minBuffer <= 0) {
                 finishFailed(
-                    MESSAGE_START,
+                    startMessage,
                     "getMinBufferSize=$minBuffer",
                 )
                 return
             }
-            val rec = AudioRecord(
-                // MIC, not VOICE_RECOGNITION (v0.1.7): on Samsung phones the
-                // recognition source runs with automatic gain control off and a
-                // low-sensitivity near-field pick-up, so a person a metre away, a
-                // speaker or a phone in a pocket was recorded far too quietly for
-                // either the level gate or Gemini to make a sentence of it. MIC is
-                // the plain ambient capture the Rokid translator app uses.
-                MediaRecorder.AudioSource.MIC,
-                SAMPLE_RATE,
-                CHANNEL_IN_MONO,
-                ENCODING_PCM_16BIT,
-                maxOf(minBuffer, ListenGate.FRAME_BYTES * 4),
-            )
+            val rec = opener.open(maxOf(minBuffer, ListenGate.FRAME_BYTES * 4))
             local = rec
             record = rec
             if (rec.state != AudioRecord.STATE_INITIALIZED) {
-                finishFailed(MESSAGE_START, "state=${rec.state} (마이크를 다른 앱이 쓰고 있을 수 있어요)")
+                finishFailed(startMessage, "state=${rec.state} (다른 앱이 소리를 쓰고 있을 수 있어요)")
                 return
             }
             rec.startRecording()
             if (rec.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
-                finishFailed(MESSAGE_START, "recordingState=${rec.recordingState}")
+                finishFailed(startMessage, "recordingState=${rec.recordingState}")
                 return
             }
             if (stopping) {
-                // The wearer cancelled while the microphone was opening.
+                // The wearer cancelled while the source was opening.
                 markFinished()
                 return
             }
@@ -160,7 +186,7 @@ class PhoneAudioRecorder(
             while (!stopping) {
                 val read = rec.read(frame, 0, frame.size)
                 if (read < 0) {
-                    finishFailed(MESSAGE_START, "read=$read")
+                    finishFailed(startMessage, "read=$read")
                     return
                 }
                 if (read == 0) continue
@@ -182,11 +208,11 @@ class PhoneAudioRecorder(
             }
             if (deliverOnStop) finishRecorded() else markFinished()
         } catch (security: SecurityException) {
-            finishFailed(MESSAGE_PERMISSION, CrashReport.summary(null, security), permissionMissing = true)
+            finishFailed(permissionMessage, CrashReport.summary(null, security), permissionMissing = true)
         } catch (state: IllegalStateException) {
-            finishFailed(MESSAGE_START, CrashReport.summary(null, state))
+            finishFailed(startMessage, CrashReport.summary(null, state))
         } catch (t: Throwable) {
-            finishFailed(MESSAGE_START, CrashReport.summary(null, t))
+            finishFailed(startMessage, CrashReport.summary(null, t))
         } finally {
             runCatching { local?.stop() }
             runCatching { local?.release() }
@@ -208,7 +234,7 @@ class PhoneAudioRecorder(
         val samples = WavUtil.normalizePcm(bytes, drop)
         val wav = WavUtil.wrap(samples)
         if (WavUtil.durationMs(wav.size - WavUtil.HEADER_BYTES) < MIN_SEND_MS) {
-            post { runCatching { onNothing(MESSAGE_NOTHING) } }
+            post { runCatching { onNothing(nothingMessage) } }
             return
         }
         post { runCatching { onRecorded(wav) } }
@@ -216,7 +242,7 @@ class PhoneAudioRecorder(
 
     private fun finishNothing() {
         if (!markFinished()) return
-        post { runCatching { onNothing(MESSAGE_NOTHING) } }
+        post { runCatching { onNothing(nothingMessage) } }
     }
 
     private fun finishFailed(message: String, detail: String, permissionMissing: Boolean = false) {
@@ -249,8 +275,8 @@ class PhoneAudioRecorder(
         private const val TAG = "TravelCoach"
 
         const val SAMPLE_RATE = WavUtil.DEFAULT_SAMPLE_RATE
-        private const val CHANNEL_IN_MONO = android.media.AudioFormat.CHANNEL_IN_MONO
-        private const val ENCODING_PCM_16BIT = android.media.AudioFormat.ENCODING_PCM_16BIT
+        private const val CHANNEL_IN_MONO = AudioFormat.CHANNEL_IN_MONO
+        private const val ENCODING_PCM_16BIT = AudioFormat.ENCODING_PCM_16BIT
 
         /** A press shorter than this is a mis-tap, not an utterance. */
         const val MIN_SEND_MS = 400

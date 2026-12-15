@@ -16,6 +16,12 @@
          service (TravelCoachService) keeps `specialUse` and never records. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- v0.2.2: "폰 내부 오디오" copies what the phone itself plays through
+         AudioPlaybackCapture, which the platform only allows behind a MediaProjection
+         token. The capture therefore runs in InternalAudioService, a `mediaProjection`
+         foreground service — Android 14+ requires that type (and this permission) and
+         refuses a start before the wearer's screen-sharing consent. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
     <!-- The pocket listener says so in the notification shade (Android 13+ asks the
          wearer once, from the settings screen, when they turn pocket mode on).
@@ -57,6 +63,11 @@
             android:name=".PocketMicService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+
+        <service
+            android:name=".InternalAudioService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
 
         <service
             android:name=".TravelCoachService"

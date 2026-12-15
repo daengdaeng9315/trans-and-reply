@@ -71,6 +71,15 @@ object CoachRuntime {
     private var pocketListen: (() -> Unit)? = null
     private var pocketStop: (() -> Unit)? = null
 
+    /**
+     * The playback listener ([InternalAudioService], v0.2.2) while it runs: it owns the
+     * `MediaProjection` and records what the phone itself plays, so a press on the
+     * glasses is handed to it the same way as to the two microphone owners above.
+     */
+    private var internalServiceUp = false
+    private var internalListen: (() -> Unit)? = null
+    private var internalStop: (() -> Unit)? = null
+
     fun init(context: Context) {
         if (ready) return
         store = CoachStore(context.applicationContext)
@@ -95,6 +104,7 @@ object CoachRuntime {
             phoneMicBlocked = phoneMicBlocked,
             phoneScreenActive = phoneScreenActive(),
             pocketActive = pocketServiceActive(),
+            internalActive = internalServiceActive(),
             continuous = continuous.armed,
             continuousWaiting = continuous.waiting,
             conversationTurns = recentTurns.size,
@@ -193,13 +203,17 @@ object CoachRuntime {
             return false
         }
         if (continuous.armed) return true
-        if (store.micSource != CoachMicSource.PHONE) {
-            status = "연속 듣기는 폰 마이크로만 됩니다 · 설정에서 마이크를 폰으로 바꿔 주세요"
+        if (store.micSource == CoachMicSource.GLASSES) {
+            status = "연속 듣기는 폰 마이크나 폰 내부 오디오로만 됩니다 · 설정에서 마이크를 바꿔 주세요"
             emit()
             return false
         }
         if (!hasMicrophoneOwner()) {
-            status = PhoneListenPolicy.MESSAGE_SCREEN_OFF
+            status = if (store.micSource == CoachMicSource.INTERNAL) {
+                InternalAudioSupport.MESSAGE_NEEDS_CONSENT
+            } else {
+                PhoneListenPolicy.MESSAGE_SCREEN_OFF
+            }
             emit()
             return false
         }
@@ -227,6 +241,7 @@ object CoachRuntime {
         if (wasArmed && stopRecording) {
             requestPocketStop()
             requestPhoneStop()
+            requestInternalStop()
         }
         if (reason.isNotBlank()) status = reason
         if (wasArmed || reason.isNotBlank()) emit()
@@ -238,12 +253,19 @@ object CoachRuntime {
         cancelWatchdog()
         if (!continuous.armed) return
         val started = when {
+            store.micSource == CoachMicSource.INTERNAL -> requestInternalListen()
             pocketServiceActive() -> requestPocketListen()
             phoneScreenActive() -> requestPhoneListen()
             else -> false
         }
         if (!started) {
-            stopContinuous(PhoneListenPolicy.MESSAGE_SCREEN_OFF)
+            stopContinuous(
+                if (store.micSource == CoachMicSource.INTERNAL) {
+                    InternalAudioSupport.MESSAGE_NEEDS_CONSENT
+                } else {
+                    PhoneListenPolicy.MESSAGE_SCREEN_OFF
+                },
+            )
             return
         }
         continuous.onListenStarted()
@@ -292,7 +314,11 @@ object CoachRuntime {
         watchdog = null
     }
 
-    private fun hasMicrophoneOwner(): Boolean = pocketServiceActive() || phoneScreenActive()
+    private fun hasMicrophoneOwner(): Boolean = when (store.micSource) {
+        CoachMicSource.INTERNAL -> internalServiceActive()
+        CoachMicSource.GLASSES -> false
+        CoachMicSource.PHONE -> pocketServiceActive() || phoneScreenActive()
+    }
 
     private fun now(): Long = SystemClock.elapsedRealtime()
 
@@ -316,10 +342,10 @@ object CoachRuntime {
         if (active && phoneMicBlocked) {
             phoneMicBlocked = false
         }
-        // The screen was the ear the loop was using. Without pocket mode there is
-        // nothing left that may open the phone microphone, so the loop ends instead
-        // of waking into silence.
-        if (!active && continuous.armed && !pocketServiceActive()) {
+        // The screen was the ear the loop was using. Without pocket mode or the
+        // playback listener there is nothing left that may open the phone, so the
+        // loop ends instead of waking into silence.
+        if (!active && continuous.armed && !pocketServiceActive() && !internalServiceActive()) {
             stopContinuous(STOP_SCREEN_AWAY, stopRecording = false)
         }
         emit()
@@ -381,7 +407,7 @@ object CoachRuntime {
             // The screen no longer has to be the one holding the microphone.
             phoneMicBlocked = false
             micPermissionNeeded = false
-        } else if (continuous.armed && !phoneScreenActive()) {
+        } else if (continuous.armed && !phoneScreenActive() && !internalServiceActive()) {
             // Pocket mode was the ear the loop was using; with it gone there is none.
             stopContinuous(STOP_POCKET_AWAY, stopRecording = false)
         }
@@ -413,6 +439,66 @@ object CoachRuntime {
         ensureReady()
         val handler = pocketStop
         if (!pocketActive || handler == null) return false
+        main.post { runCatching { handler() } }
+        return true
+    }
+
+    // ---- the playback listener as the third ear (v0.2.2) --------------------
+
+    /**
+     * Called by [InternalAudioService] once its `MediaProjection` is open and it can
+     * capture what the phone plays, and again (with `active = false`) when it ends.
+     * While it is set, a press of "듣기" — on the glasses, on the phone, or from the
+     * 연속 듣기 loop — records phone playback instead of a microphone.
+     *
+     * Ending it also ends the loop: the source it was listening to is gone, and only
+     * the wearer's next consent can bring it back.
+     */
+    fun setInternalService(
+        active: Boolean,
+        onListen: (() -> Unit)? = null,
+        onStop: (() -> Unit)? = null,
+    ) {
+        ensureReady()
+        internalServiceUp = active
+        internalListen = if (active) onListen else null
+        internalStop = if (active) onStop else null
+        if (active) {
+            // Neither a missing microphone grant nor a missing screen matters now: the
+            // playback listener owns its own capture and runs with the screen off.
+            phoneMicBlocked = false
+            micPermissionNeeded = false
+        } else if (store.micSource == CoachMicSource.INTERNAL && continuous.armed) {
+            stopContinuous(STOP_INTERNAL_AWAY, stopRecording = false)
+        }
+        emit()
+    }
+
+    /** True while the playback listener is running, whatever the screen is doing. */
+    fun internalServiceActive(): Boolean {
+        if (!ready) return false
+        return internalServiceUp && internalListen != null
+    }
+
+    /** Hands one listen to the playback listener. False when it is not running. */
+    fun requestInternalListen(): Boolean {
+        ensureReady()
+        val handler = internalListen
+        if (!internalServiceUp || handler == null) return false
+        if (continuous.armed) {
+            cancelNext()
+            continuous.onListenStarted()
+            armWatchdog()
+        }
+        main.post { if (internalServiceUp && internalListen === handler) runCatching { handler() } }
+        return true
+    }
+
+    /** Asks the playback listener to end the recording it owns. */
+    fun requestInternalStop(): Boolean {
+        ensureReady()
+        val handler = internalStop
+        if (!internalServiceUp || handler == null) return false
         main.post { runCatching { handler() } }
         return true
     }
@@ -626,6 +712,9 @@ object CoachRuntime {
 
     /** The ear the loop was using went away (pocket mode ended). */
     const val STOP_POCKET_AWAY = "주머니 대기를 껐어요 · 연속 듣기도 멈췄어요"
+
+    /** v0.2.2: the playback listener ended, so its loop cannot listen any more. */
+    const val STOP_INTERNAL_AWAY = "폰 내부 오디오를 껐어요 · 연속 듣기도 멈췄어요"
 
     private const val KEY_MISSING = "폰 설정에서 Gemini API 키를 먼저 저장해 주세요"
 

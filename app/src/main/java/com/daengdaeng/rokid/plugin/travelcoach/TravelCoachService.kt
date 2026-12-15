@@ -68,9 +68,11 @@ class TravelCoachService : NexusPluginService() {
         speech?.stop()
         speech = null
         // The phone microphone belongs to the pocket listener or the settings screen,
-        // never to this service; both are asked to let go of it.
+        // never to this service; both are asked to let go of it, and the playback
+        // listener for what the phone plays.
         CoachRuntime.requestPocketStop()
         CoachRuntime.requestPhoneStop()
+        CoachRuntime.requestInternalStop()
         // Without this service nothing can show a translation, so a loop that kept
         // listening would only hold the microphone.
         CoachRuntime.stopContinuous()
@@ -176,6 +178,7 @@ class TravelCoachService : NexusPluginService() {
         if (CoachRuntime.continuousEnabled()) CoachRuntime.setContinuous(false)
         CoachRuntime.requestPocketStop()
         CoachRuntime.requestPhoneStop()
+        CoachRuntime.requestInternalStop()
         CoachRuntime.setListening(false, "")
         tts?.close()
         tts = null
@@ -364,6 +367,7 @@ class TravelCoachService : NexusPluginService() {
             micSource = CoachRuntime.settings.micSource,
             phoneUiActive = CoachRuntime.phoneScreenActive(),
             pocketActive = CoachRuntime.pocketServiceActive(),
+            internalActive = CoachRuntime.internalServiceActive(),
         )
         when (route) {
             PhoneListenRoute.GLASSES -> startGlassesListening()
@@ -372,6 +376,15 @@ class TravelCoachService : NexusPluginService() {
                 // the guidance to the page, the HUD and the phone at once.
                 CoachRuntime.setPhoneMicBlocked(true)
                 CoachRuntime.setListening(false, "")
+            }
+            PhoneListenRoute.INTERNAL_NEEDS_START -> {
+                // v0.2.2: playback capture needs the wearer's consent dialog, which only
+                // the phone can show. Say where, and leave nothing open behind.
+                CoachRuntime.setListening(false, InternalAudioSupport.MESSAGE_NEEDS_CONSENT)
+            }
+            PhoneListenRoute.INTERNAL -> {
+                CoachRuntime.setStatus("폰 내부 오디오 · 듣는 중…")
+                CoachRuntime.requestInternalListen()
             }
             PhoneListenRoute.POCKET -> {
                 CoachRuntime.setPhoneMicBlocked(false)
@@ -463,9 +476,10 @@ class TravelCoachService : NexusPluginService() {
             speech = null
         }
         // Whichever owner is up ends the listen it holds: the pocket listener first
-        // (it may be the only one), then the settings screen.
+        // (it may be the only one), then the settings screen, then playback.
         CoachRuntime.requestPocketStop()
         CoachRuntime.requestPhoneStop()
+        CoachRuntime.requestInternalStop()
         // Clear the flag even when no session is left: a listen ended by the OS,
         // a closed HUD or a lost link must not leave the page saying "듣는 중".
         CoachRuntime.setListening(false, "듣기를 멈췄어요")

@@ -43,6 +43,19 @@ enum class CoachMicSource(
         "안경 마이크",
         "안경 마이크는 착용자 입 쪽 소리만 잡습니다 · 내 말 확인용",
     ),
+
+    /**
+     * v0.2.2: the sound the phone itself is playing (YouTube, a video, a web player),
+     * captured with `AudioPlaybackCapture` instead of the microphone. Nothing is heard
+     * from the room in this mode, so the wearer picks one of the other two to talk to
+     * a person. It needs Android 10+ and the wearer's one-time screen-sharing consent.
+     */
+    INTERNAL(
+        "internal",
+        "폰 내부 오디오 (유튜브·영상·웹)",
+        "내부 오디오",
+        "폰에서 재생되는 유튜브·영상·웹 소리를 번역합니다 · 주위 말은 안 들어요",
+    ),
     ;
 
     companion object {
@@ -225,6 +238,11 @@ data class CoachState(
      * pocket.
      */
     val pocketActive: Boolean = false,
+    /**
+     * True while the phone-playback listener ([InternalAudioService], v0.2.2) is up:
+     * the wearer allowed screen sharing, so "듣기" can capture what the phone plays.
+     */
+    val internalActive: Boolean = false,
     /** True while 연속 듣기 (v0.2.0) is on: a listen follows each translation by itself. */
     val continuous: Boolean = false,
     /** True during the 3.5 s after a translation, when the wearer is answering. */

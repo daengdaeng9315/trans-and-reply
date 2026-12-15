@@ -6,7 +6,10 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.graphics.drawable.StateListDrawable
+import android.media.projection.MediaProjectionConfig
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -45,6 +48,10 @@ class CoachSettingsActivity : Activity() {
     private var modelSub: TextView? = null
     private var micOptionPhone: Button? = null
     private var micOptionGlasses: Button? = null
+    private var micOptionInternal: Button? = null
+    private var internalCard: LinearLayout? = null
+    private var internalStateView: TextView? = null
+    private var internalButton: Button? = null
     private var micButton: Button? = null
     private var keyNote: TextView? = null
     private var micSub: TextView? = null
@@ -160,6 +167,9 @@ class CoachSettingsActivity : Activity() {
             addView(BusTheme.gap(this@CoachSettingsActivity, 8))
             addView(micCard(), NexusUi.block())
             addView(BusTheme.gap(this@CoachSettingsActivity, 8))
+            internalCard = internalAudioCard()
+            addView(internalCard, NexusUi.block())
+            addView(BusTheme.gap(this@CoachSettingsActivity, 8))
             addView(micPermissionCard(), NexusUi.block())
 
             addView(BusTheme.gap(this@CoachSettingsActivity, 22))
@@ -261,7 +271,9 @@ class CoachSettingsActivity : Activity() {
                     this@CoachSettingsActivity,
                     "폰 마이크는 이 화면을 켰을 때, 또는 '주머니 대기'를 켰을 때 열립니다. " +
                         "둘 다 꺼져 있으면 안경에 \"폰에서 여행 코치 화면이나 '주머니 대기'를 켜 주세요\"가 뜨고, " +
-                        "'안경 마이크로 듣기' 버튼으로 내 목소리만 들을 수도 있습니다.",
+                        "'안경 마이크로 듣기' 버튼으로 내 목소리만 들을 수도 있습니다. " +
+                        "마이크에서 '폰 내부 오디오'를 고르면 폰에서 재생되는 유튜브·영상 소리를 번역합니다 " +
+                        "(화면 공유를 한 번 허용해야 하고, 화면은 녹화하지 않습니다).",
                 ),
                 NexusUi.block(),
             )
@@ -283,7 +295,7 @@ class CoachSettingsActivity : Activity() {
                     this@CoachSettingsActivity,
                     NexusPluginIcons.drawableFor("globe"),
                     "여행 코치",
-                    "로키드 안경 번역 · 대답 추천 · v0.2.0",
+                    "로키드 안경 번역 · 대답 추천 · v0.2.2",
                 ),
                 NexusUi.block(),
             )
@@ -485,9 +497,16 @@ class CoachSettingsActivity : Activity() {
         micOptionGlasses = NexusUi.outlinePillButton(this@CoachSettingsActivity, "안경 마이크").apply {
             setOnClickListener { pickMicSource(CoachMicSource.GLASSES) }
         }
+        // v0.2.2: the third ear — what the phone itself plays. The same one-of-three
+        // choice as before, so the wearer always sees which source is live.
+        micOptionInternal = NexusUi.outlinePillButton(this@CoachSettingsActivity, "내부 오디오").apply {
+            setOnClickListener { pickMicSource(CoachMicSource.INTERNAL) }
+        }
         row.addView(micOptionPhone, optionParams())
         row.addView(optionGap())
         row.addView(micOptionGlasses, optionParams())
+        row.addView(optionGap())
+        row.addView(micOptionInternal, optionParams())
         addView(row, NexusUi.block())
         addView(BusTheme.gap(this@CoachSettingsActivity, 10))
         // The one line that says which microphone is live right now: the phone screen
@@ -531,16 +550,116 @@ class CoachSettingsActivity : Activity() {
         addView(continuousButton, NexusUi.block())
     }
 
+    /**
+     * v0.2.2: the card for the playback source, shown only while it is the chosen one.
+     * Its button is the single place the screen-sharing consent is asked for, because
+     * only an Activity can show that dialog and Android 14 needs it before the
+     * `mediaProjection` service starts.
+     */
+    private fun internalAudioCard(): LinearLayout = NexusUi.card(this).apply {
+        orientation = LinearLayout.VERTICAL
+        addView(NexusUi.rowTitle(this@CoachSettingsActivity, "폰 내부 오디오 (유튜브·영상·웹)"))
+        addView(
+            NexusUi.rowSub(
+                this@CoachSettingsActivity,
+                "폰에서 재생되는 소리를 그대로 받아 번역합니다 · 주위 사람 말은 들리지 않아요. " +
+                    "아래 버튼을 누르면 화면 공유 허용 창이 한 번 뜨고, 화면은 녹화하지 않습니다. " +
+                    InternalAudioSupport.NOTE_DRM + " · 폰을 잠그거나 화면을 끄면 재생이 멈추는 앱도 있어요.",
+            ),
+        )
+        addView(BusTheme.gap(this@CoachSettingsActivity, 8))
+        internalStateView = NexusUi.statusLine(this@CoachSettingsActivity).also { addView(it) }
+        addView(BusTheme.gap(this@CoachSettingsActivity, 8))
+        internalButton = NexusUi.outlinePillButton(this@CoachSettingsActivity, "폰 내부 오디오로 듣기 시작").apply {
+            setOnClickListener { toggleInternalAudio() }
+        }
+        addView(internalButton, NexusUi.block())
+    }
+
     private fun pickMicSource(source: CoachMicSource) {
+        val previous = store.micSource
         store.micSource = source
         // A source the wearer just chose has not been refused yet.
         CoachRuntime.setPhoneMicBlocked(false)
-        // The loop needs the phone microphone; the glasses mic hears one sentence per press.
-        if (source != CoachMicSource.PHONE && CoachRuntime.continuousEnabled()) {
+        // The loop needs the phone: the glasses mic hears one sentence per press.
+        if (source == CoachMicSource.GLASSES && CoachRuntime.continuousEnabled()) {
             CoachRuntime.stopContinuous("연속 듣기를 멈췄어요 · 안경 마이크로는 한 번씩 듣습니다")
+        }
+        if (source == CoachMicSource.INTERNAL && CoachRuntime.continuousEnabled()) {
+            CoachRuntime.stopContinuous("연속 듣기를 멈췄어요 · 폰 내부 오디오를 켜면 다시 이어서 들을 수 있어요")
+        }
+        // Leaving playback mode ends the screen-sharing session it needed: a running
+        // projection while the wearer listens with a microphone would be a surprise.
+        if (previous == CoachMicSource.INTERNAL && source != CoachMicSource.INTERNAL) {
+            InternalAudioService.stop(this)
         }
         report("마이크: ${source.label}")
         render(CoachRuntime.state())
+    }
+
+    /**
+     * "폰 내부 오디오" on/off. On = the wearer's consent, then the foreground service
+     * that captures playback; off = end the capture and the screen-sharing session.
+     */
+    private fun toggleInternalAudio() = safely("폰 내부 오디오") {
+        if (CoachRuntime.state().internalActive) {
+            InternalAudioService.stop(this)
+            CoachRuntime.setStatus(CoachRuntime.STOP_INTERNAL_AWAY)
+            report("폰 내부 오디오를 껐어요 · 화면 공유도 함께 꺼집니다")
+            render(CoachRuntime.state())
+            return@safely
+        }
+        if (!InternalAudioSupport.isSupported(Build.VERSION.SDK_INT)) {
+            report(InternalAudioSupport.MESSAGE_UNSUPPORTED)
+            return@safely
+        }
+        if (!PhoneAudioRecorder.hasPermission(this)) {
+            // Playback capture also needs RECORD_AUDIO on the platform.
+            report(PhoneAudioRecorder.MESSAGE_PERMISSION)
+            openMicPermission()
+            return@safely
+        }
+        askScreenCapture()
+    }
+
+    /**
+     * The system consent dialog. Android 14+ shows it with the default-display option
+     * when we ask for it, which keeps capture on the whole phone instead of a single app.
+     */
+    private fun askScreenCapture() = safely("화면 공유 허용") {
+        val manager = getSystemService(MediaProjectionManager::class.java)
+        if (manager == null) {
+            report("이 폰에서 화면 공유를 열 수 없어요")
+            return@safely
+        }
+        val intent = try {
+            screenCaptureIntent(manager)
+        } catch (t: Throwable) {
+            report("화면 공유 허용 창을 열지 못했어요 · " + CrashReport.summary(null, t))
+            return@safely
+        }
+        @Suppress("DEPRECATION")
+        startActivityForResult(intent, REQUEST_PROJECTION)
+        report("허용 창에서 '지금 시작'을 눌러 주세요 · 화면은 녹화하지 않습니다")
+    }
+
+    /**
+     * The system dialog. From Android 14 the whole-display option can be asked for
+     * explicitly (and on Android 15+ it is what keeps the chooser from offering a
+     * single app, which would capture only that app's sound). The API-34 type lives in
+     * its own holder so a phone below 34 never has to resolve it.
+     */
+    private fun screenCaptureIntent(manager: MediaProjectionManager): Intent =
+        if (Build.VERSION.SDK_INT >= 34) {
+            DefaultDisplayProjection.intent(manager)
+        } else {
+            @Suppress("DEPRECATION")
+            manager.createScreenCaptureIntent()
+        }
+
+    private object DefaultDisplayProjection {
+        fun intent(manager: MediaProjectionManager): Intent =
+            manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
     }
 
     private fun micPermissionCard(): LinearLayout = NexusUi.card(this).apply {
@@ -608,6 +727,8 @@ class CoachSettingsActivity : Activity() {
         renderChoice(englishOption, store.language == CoachLanguage.ENGLISH)
         renderChoice(micOptionPhone, state.micSource == CoachMicSource.PHONE)
         renderChoice(micOptionGlasses, state.micSource == CoachMicSource.GLASSES)
+        renderChoice(micOptionInternal, state.micSource == CoachMicSource.INTERNAL)
+        internalCard?.visibility = if (state.micSource == CoachMicSource.INTERNAL) View.VISIBLE else View.GONE
         modelTitle?.text = store.model
         modelSub?.text = "누르면 다음 모델로 · 무료 티어: flash-lite 권장"
         micSub?.text = if (state.phoneMicBlocked && state.micSource == CoachMicSource.PHONE) {
@@ -626,8 +747,18 @@ class CoachSettingsActivity : Activity() {
         micPermButton?.text = if (micGranted) "앱 설정 열기" else "마이크 권한 허용"
         micButton?.text = when {
             state.continuous -> "연속 듣기 멈추기"
+            state.micSource == CoachMicSource.INTERNAL && !state.internalActive -> "폰 내부 오디오로 듣기 시작"
             phoneListening -> "듣기 중지"
+            state.micSource == CoachMicSource.INTERNAL -> "지금 폰 내부 오디오로 듣기"
             else -> "지금 폰 마이크로 바로 듣기"
+        }
+        internalButton?.text = if (state.internalActive) "폰 내부 오디오 끄기" else "폰 내부 오디오로 듣기 시작"
+        internalStateView?.text = when {
+            !InternalAudioSupport.isSupported(Build.VERSION.SDK_INT) -> InternalAudioSupport.MESSAGE_UNSUPPORTED
+            state.internalActive && state.listening -> "켜짐 · 듣는 중… 폰에서 재생되는 소리를 번역합니다"
+            state.internalActive && state.continuousWaiting -> "켜짐 · 대답 시간… 곧 다시 듣습니다"
+            state.internalActive -> "켜짐 · 유튜브·영상 소리를 번역합니다 · 주위 말은 안 들어요"
+            else -> "꺼짐 · 버튼을 누르면 화면 공유 허용 창이 한 번 뜨고, 그 뒤로는 화면을 꺼도 됩니다"
         }
         pocketStateView?.text = if (state.pocketActive) {
             "켜짐 · 폰 화면 끄고 주머니에 넣어도 안경 버튼으로 작동"
@@ -640,8 +771,12 @@ class CoachSettingsActivity : Activity() {
             state.continuous && state.continuousWaiting ->
                 "켜짐 · 대답 시간… 잠시 후 다시 듣습니다 (1.5초)"
             state.continuous -> "켜짐 · 말이 끝나면 번역하고 다시 듣습니다"
-            state.micSource != CoachMicSource.PHONE ->
-                "꺼짐 · 폰 마이크를 골라야 연속 듣기가 됩니다 (지금은 안경 마이크)"
+            state.micSource == CoachMicSource.GLASSES ->
+                "꺼짐 · 폰 마이크나 폰 내부 오디오를 골라야 연속 듣기가 됩니다 (지금은 안경 마이크)"
+            state.micSource == CoachMicSource.INTERNAL && !state.internalActive ->
+                "꺼짐 · 먼저 '폰 내부 오디오로 듣기 시작'을 한 번 눌러 주세요"
+            state.micSource == CoachMicSource.INTERNAL ->
+                "꺼짐 · 켜면 유튜브·영상이 이어질 때 자동으로 다시 듣습니다 (지금도 위 버튼으로 한 번씩 들을 수 있어요)"
             else -> if (state.pocketActive) {
                 "꺼짐 · 켜면 주머니 대기와 함께 이어서 듣습니다"
             } else {
@@ -654,6 +789,12 @@ class CoachSettingsActivity : Activity() {
             "아직 기억 중인 대화가 없어요 · 번역할 때마다 최근 ${CoachTurn.MAX_TURNS}턴을 기억합니다"
         }
         phoneStateView?.text = when {
+            state.micSource == CoachMicSource.INTERNAL ->
+                if (state.internalActive) {
+                    "폰 내부 오디오 켜짐 · 유튜브·영상을 재생하고 안경에서 '듣기'를 누르면 번역합니다 · 화면은 녹화하지 않습니다"
+                } else {
+                    "아래 '폰 내부 오디오' 카드에서 듣기를 한 번 켜 주세요 · 화면 공유 허용 창이 뜨고, 화면은 녹화하지 않습니다"
+                }
             state.micSource != CoachMicSource.PHONE ->
                 "안경 마이크로 듣도록 설정되어 있어요 · 이 화면을 켜 둘 필요 없이 안경에서 바로 듣습니다"
             phoneListening && state.continuous -> "듣는 중… 말이 끝나면 번역하고 1.5초 뒤 다시 듣습니다"
@@ -670,6 +811,8 @@ class CoachSettingsActivity : Activity() {
                     state.busy -> "번역 중…"
                     state.continuousWaiting -> "연속 듣기 · 대답 시간"
                     phoneListening -> "폰 마이크로 듣는 중…"
+                    state.listening && state.micSource == CoachMicSource.INTERNAL ->
+                        "폰 내부 오디오로 듣는 중…"
                     state.listening -> "${state.micSource.shortLabel}로 듣는 중…"
                     else -> "대기"
                 },
@@ -721,6 +864,23 @@ class CoachSettingsActivity : Activity() {
             // One press stops everything: the recording and the loop behind it.
             if (CoachRuntime.continuousEnabled()) CoachRuntime.setContinuous(false)
             if (phoneRecorder != null) stopPhoneListening()
+            return@safely
+        }
+        val state = CoachRuntime.state()
+        if (state.micSource == CoachMicSource.INTERNAL) {
+            // The playback ear opens from its own card's consent: without it nothing can
+            // be captured, so a press there is the same press as its start button.
+            if (!state.internalActive) {
+                toggleInternalAudio()
+                return@safely
+            }
+            if (state.listening) {
+                CoachRuntime.requestInternalStop()
+                report("폰 내부 오디오 · 듣기를 멈춥니다")
+            } else {
+                CoachRuntime.requestInternalListen()
+                report("폰 내부 오디오로 듣습니다")
+            }
             return@safely
         }
         if (!PhoneAudioRecorder.hasPermission(this)) {
@@ -983,6 +1143,28 @@ class CoachSettingsActivity : Activity() {
     /** The sentence from the phone's own speech screen, handled like a phone-mic result. */
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_PROJECTION) {
+            safely("폰 내부 오디오 시작") {
+                if (resultCode == RESULT_OK && data != null) {
+                    val started = InternalAudioService.start(this, resultCode, data)
+                    if (started) {
+                        // The service registers itself in CoachRuntime once the projection
+                        // is open; this only refreshes the screen when it is likely there.
+                        report("폰 내부 오디오를 켜는 중… · 유튜브나 영상을 재생해 보세요")
+                        main.postDelayed({ runCatching { render(CoachRuntime.state()) } }, 500)
+                    } else {
+                        CoachRuntime.setStatus(InternalAudioSupport.MESSAGE_CAPTURE_START)
+                        report("폰 내부 오디오를 켜지 못했어요 · 잠시 뒤 다시 눌러 주세요")
+                    }
+                } else {
+                    // Declined: nothing is captured and nothing is left running.
+                    CoachRuntime.setStatus(InternalAudioSupport.MESSAGE_DENIED)
+                    report(InternalAudioSupport.MESSAGE_DENIED)
+                }
+                render(CoachRuntime.state())
+            }
+            return
+        }
         if (requestCode != REQUEST_SYSTEM_SPEECH) return
         safely("폰 음성인식 결과") {
             if (resultCode != RESULT_OK) {
@@ -1011,5 +1193,6 @@ class CoachSettingsActivity : Activity() {
         const val REQUEST_MIC = 4711
         const val REQUEST_SYSTEM_SPEECH = 4712
         const val REQUEST_NOTIFICATIONS = 4713
+        const val REQUEST_PROJECTION = 4714
     }
 }

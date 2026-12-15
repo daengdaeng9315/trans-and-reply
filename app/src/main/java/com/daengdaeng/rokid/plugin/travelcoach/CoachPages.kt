@@ -73,6 +73,10 @@ object CoachPages {
                 state.listening && state.continuous ->
                     "말이 끝나면 번역하고, 대답할 시간을 준 뒤 다시 듣습니다"
                 state.listening -> "말이 끝나면 자동으로 번역합니다"
+                state.micSource == CoachMicSource.INTERNAL && !state.internalActive ->
+                    InternalAudioSupport.MESSAGE_NEEDS_CONSENT
+                state.micSource == CoachMicSource.INTERNAL ->
+                    "폰에서 재생되는 유튜브·영상 소리를 듣습니다 · 주위 말은 안 들어요"
                 state.micSource == CoachMicSource.PHONE && state.micPermissionNeeded ->
                     "폰 설정에서 마이크 권한을 먼저 허용해 주세요"
                 state.micSource == CoachMicSource.PHONE && state.phoneMicBlocked ->
@@ -98,6 +102,10 @@ object CoachPages {
                     "켜짐 · 말이 끝나면 번역하고 1.5초 뒤 다시 듣습니다 · 내 목소리는 넘어갑니다"
                 state.micSource == CoachMicSource.GLASSES ->
                     "폰 마이크에서 동작합니다 · 설정에서 마이크를 폰으로 바꿔 주세요"
+                state.micSource == CoachMicSource.INTERNAL && !state.internalActive ->
+                    InternalAudioSupport.MESSAGE_NEEDS_CONSENT
+                state.micSource == CoachMicSource.INTERNAL ->
+                    "한 번 켜 두면 유튜브·영상이 이어질 때 자동으로 다시 듣습니다"
                 else -> "한 번 켜 두면 상대 말이 끝날 때마다 자동으로 다시 듣습니다"
             },
             target = PageTarget.Action(ACTION_AUTO),
@@ -161,7 +169,11 @@ object CoachPages {
         }
 
         val statusText = buildString {
+            if (state.micSource == CoachMicSource.INTERNAL && !state.internalActive) {
+                append(InternalAudioSupport.MESSAGE_NEEDS_CONSENT)
+            }
             if (state.micSource == CoachMicSource.PHONE && state.micPermissionNeeded) {
+                if (isNotEmpty()) append(" · ")
                 append("폰 설정에서 마이크 권한을 먼저 허용해 주세요")
             }
             if (state.micSource == CoachMicSource.PHONE && state.phoneMicBlocked) {
