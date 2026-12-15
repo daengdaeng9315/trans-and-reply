@@ -225,7 +225,14 @@ class InternalAudioService : Service() {
             onFailed = { failure ->
                 listening = false
                 recorder = null
-                CoachRuntime.listenFailed(failure.permissionMissing, failure.message)
+                // Keep the exact cause on the glasses/phone: a device that refuses playback
+                // capture is the one thing here that cannot be tested off-device.
+                val message = if (failure.detail.isBlank()) {
+                    failure.message
+                } else {
+                    failure.message + " · " + failure.detail
+                }
+                CoachRuntime.listenFailed(failure.permissionMissing, message)
             },
         )
         recorder = session
