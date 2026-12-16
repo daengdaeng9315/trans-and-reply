@@ -64,6 +64,56 @@ class GeminiAudioRequestTest {
     }
 
     @Test
+    fun `the request is capped at 1024 output tokens`() {
+        val body = GeminiClient.audioBody(CoachLanguage.JAPANESE, wav(500), hint = "")
+        assertEquals(1024, body.getJSONObject("generationConfig").getInt("maxOutputTokens"))
+        assertEquals(GeminiClient.MAX_OUTPUT_TOKENS, 1024)
+    }
+
+    @Test
+    fun `only a 2_5 model is told to skip its reasoning pass`() {
+        // v0.2.4: the thinking pass of the 2.5 family is pure delay for a translation.
+        val body = GeminiClient.textBody(
+            CoachLanguage.JAPANESE,
+            "いくらですか",
+            hint = "",
+            model = "gemini-2.5-flash",
+        )
+        val thinking = body.getJSONObject("generationConfig").getJSONObject("thinkingConfig")
+        assertEquals(0, thinking.getInt("thinkingBudget"))
+        assertTrue(GeminiClient.wantsNoThinking("gemini-2.5-flash-lite"))
+    }
+
+    @Test
+    fun `the other models never receive thinkingConfig, which they refuse with 400`() {
+        CoachStore.MODELS.forEach { model ->
+            assertFalse(model, GeminiClient.wantsNoThinking(model))
+            listOf(
+                GeminiClient.textBody(CoachLanguage.JAPANESE, "いくらですか", hint = "", model = model),
+                GeminiClient.audioBody(CoachLanguage.JAPANESE, wav(300), hint = "", model = model),
+            ).forEach { body ->
+                val config = body.getJSONObject("generationConfig")
+                assertEquals("application/json", config.getString("responseMimeType"))
+                assertEquals(1024, config.getInt("maxOutputTokens"))
+                assertFalse("$model must not carry thinkingConfig", config.has("thinkingConfig"))
+            }
+        }
+    }
+
+    @Test
+    fun `only a socket that died before the answer is worth one more try`() {
+        // A pooled connection the server had already closed: the write fails before any
+        // status, so one fresh attempt is safe and saves the sentence.
+        assertTrue(GeminiClient.shouldRetryOnFreshSocket(java.io.IOException("unexpected end of stream"), answered = false))
+        // After a status the request was already handled — never send it twice.
+        assertFalse(GeminiClient.shouldRetryOnFreshSocket(java.io.IOException("read failed"), answered = true))
+        // A timeout may mean the model is still working: retrying would pay twice.
+        assertFalse(GeminiClient.shouldRetryOnFreshSocket(java.net.SocketTimeoutException("timeout"), answered = false))
+        // Anything that is not a connection failure is not retried.
+        assertFalse(GeminiClient.shouldRetryOnFreshSocket(IllegalStateException("boom"), answered = false))
+    }
+
+    @Test
     fun `an empty recording is refused before any request is made`() {
         val outcome = GeminiClient.translateAudio(
             apiKey = "test-key",

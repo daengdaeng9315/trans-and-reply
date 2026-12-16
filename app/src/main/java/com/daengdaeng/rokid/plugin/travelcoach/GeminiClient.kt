@@ -37,11 +37,33 @@ import java.util.Base64
  * they already show.
  *
  * Blocking: call it off the main thread.
+ *
+ * ## v0.2.4: the request gets cheaper and the socket stays open
+ *
+ * Three things only ever added latency, never accuracy:
+ *
+ * 1. **The connection is no longer torn down after every answer.** `send` used to
+ *    call `disconnect()` in `finally`, which closes the TLS/TCP socket, so every
+ *    sentence paid for a new handshake (and, on a Japanese hotel or station Wi-Fi,
+ *    sometimes for a new DNS lookup too). Now the response stream is read to its end
+ *    and closed ([java.io.InputStream.use]), which is all `HttpURLConnection` needs
+ *    to put the socket back in its pool for the next sentence; `disconnect()` runs
+ *    only when the request failed (an exception or a non-2xx answer), where the
+ *    connection is no good anyway.
+ * 2. **[MAX_OUTPUT_TOKENS] is 1024, not 4096.** A card is one short JSON object; the
+ *    old cap only let a runaway answer run on.
+ * 3. **No thinking where it can be turned off.** A model whose name contains `2.5`
+ *    gets `thinkingConfig: {thinkingBudget: 0}`, because its reasoning pass is pure
+ *    delay for a translation. The other models of the list refuse that field with a
+ *    400, so it is sent to those never ([wantsNoThinking]).
  */
 object GeminiClient {
     private const val ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/"
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 30_000
+
+    /** Enough for one card with three replies; less than this only risks a cut answer. */
+    const val MAX_OUTPUT_TOKENS = 1024
 
     /** What the audio part is labelled as; Gemini decodes it from the header. */
     const val AUDIO_MIME = "audio/wav"
@@ -84,7 +106,13 @@ object GeminiClient {
     ): Outcome {
         val spoken = utterance.trim()
         if (spoken.isEmpty()) return Outcome(null, "들은 말이 비어 있어요")
-        return send(apiKey, model, textBody(language, spoken, hint, replies, turns), language, spoken)
+        return send(
+            apiKey = apiKey,
+            model = model,
+            requestBody = textBody(language, spoken, hint, replies, turns, model),
+            language = language,
+            fallbackOriginal = spoken,
+        )
     }
 
     /**
@@ -101,7 +129,13 @@ object GeminiClient {
         turns: List<CoachTurn> = emptyList(),
     ): Outcome {
         if (wavBytes.size <= WavUtil.HEADER_BYTES) return Outcome(null, "들은 소리가 비어 있어요")
-        return send(apiKey, model, audioBody(language, wavBytes, hint, replies, turns), language, "")
+        return send(
+            apiKey = apiKey,
+            model = model,
+            requestBody = audioBody(language, wavBytes, hint, replies, turns, model),
+            language = language,
+            fallbackOriginal = "",
+        )
     }
 
     /** The text request: one `text` part carrying the other person's sentence. */
@@ -111,6 +145,7 @@ object GeminiClient {
         hint: String,
         replies: List<CoachReply> = emptyList(),
         turns: List<CoachTurn> = emptyList(),
+        model: String = CoachStore.DEFAULT_MODEL,
     ): JSONObject {
         val userText = buildString {
             contextBlock(turns, replies)?.let { append(it).append('\n') }
@@ -126,6 +161,7 @@ object GeminiClient {
         return body(
             parts = JSONArray().put(JSONObject().put("text", userText)),
             language = language,
+            model = model,
         )
     }
 
@@ -136,6 +172,7 @@ object GeminiClient {
         hint: String,
         replies: List<CoachReply> = emptyList(),
         turns: List<CoachTurn> = emptyList(),
+        model: String = CoachStore.DEFAULT_MODEL,
     ): JSONObject {
         val instruction = buildString {
             append(AUDIO_INSTRUCTION)
@@ -156,7 +193,7 @@ object GeminiClient {
                         .put("data", Base64.getEncoder().encodeToString(wavBytes)),
                 ),
             )
-        return body(parts = parts, language = language)
+        return body(parts = parts, language = language, model = model)
     }
 
     /**
@@ -193,7 +230,7 @@ object GeminiClient {
         }
     }
 
-    private fun body(parts: JSONArray, language: CoachLanguage): JSONObject = JSONObject()
+    private fun body(parts: JSONArray, language: CoachLanguage, model: String): JSONObject = JSONObject()
         .put(
             "system_instruction",
             JSONObject().put(
@@ -209,12 +246,28 @@ object GeminiClient {
                     .put("parts", parts),
             ),
         )
-        .put(
-            "generationConfig",
-            JSONObject()
-                .put("responseMimeType", "application/json")
-                .put("maxOutputTokens", 4096),
-        )
+        .put("generationConfig", generationConfig(model))
+
+    /**
+     * What the model is allowed to spend on the answer: JSON, [MAX_OUTPUT_TOKENS], and
+     * no reasoning pass on the models that can switch it off (v0.2.4).
+     */
+    internal fun generationConfig(model: String): JSONObject {
+        val config = JSONObject()
+            .put("responseMimeType", "application/json")
+            .put("maxOutputTokens", MAX_OUTPUT_TOKENS)
+        if (wantsNoThinking(model)) {
+            config.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+        }
+        return config
+    }
+
+    /**
+     * True only for the model family whose reasoning pass can be turned off with
+     * `thinkingBudget: 0`. The others answer a `thinkingConfig` with HTTP 400, so the
+     * field must not be sent to them; `gemini-2.5-flash` is the case here.
+     */
+    internal fun wantsNoThinking(model: String): Boolean = model.contains("2.5")
 
     /** The one system prompt both paths share. */
     internal fun instruction(language: CoachLanguage): String = buildString {
@@ -273,6 +326,11 @@ object GeminiClient {
      * Runs one request and turns the HTTP answer into an [Outcome]. Kept separate from
      * [parseAnswer] so the tests can feed a canned Gemini body (an ignored one
      * included) without a network.
+     *
+     * A pooled socket can be closed by the server while it sat idle (a hotel Wi-Fi, a
+     * minute between sentences). The first write then fails before any answer exists;
+     * that one case is retried once on a fresh socket ([shouldRetryOnFreshSocket]), so
+     * keeping the connection alive never costs the wearer a sentence.
      */
     private fun send(
         apiKey: String,
@@ -284,9 +342,29 @@ object GeminiClient {
         val key = apiKey.trim()
         if (key.isEmpty()) return Outcome(null, "Gemini API 키를 먼저 저장해 주세요")
         val url = ENDPOINT + model.trim() + ":generateContent"
+        var outcome = exchange(url, key, requestBody, language, fallbackOriginal)
+        if (outcome.retry) {
+            outcome = exchange(url, key, requestBody, language, fallbackOriginal)
+        }
+        return outcome.outcome
+    }
+
+    /** One attempt, and whether a stale pooled connection is worth another one. */
+    private class Attempt(val outcome: Outcome, val retry: Boolean = false)
+
+    private fun exchange(
+        url: String,
+        key: String,
+        requestBody: JSONObject,
+        language: CoachLanguage,
+        fallbackOriginal: String,
+    ): Attempt {
         var connection: HttpURLConnection? = null
+        // v0.2.4: a finished answer leaves its socket in the pool for the next sentence.
+        var keepAlive = false
+        var answered = false
         return try {
-            connection = (URL(url).openConnection() as HttpURLConnection).apply {
+            val request = (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
@@ -294,19 +372,42 @@ object GeminiClient {
                 setRequestProperty("Content-Type", "application/json")
                 setRequestProperty("x-goog-api-key", key)
             }
-            connection.outputStream.use { it.write(requestBody.toString().toByteArray(Charsets.UTF_8)) }
-            val status = connection.responseCode
-            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-            val raw = stream?.let(::readAll).orEmpty()
-            if (status !in 200..299) {
-                return Outcome(null, describeError(status, raw))
+            connection = request
+            request.outputStream.use { it.write(requestBody.toString().toByteArray(Charsets.UTF_8)) }
+            val status = request.responseCode
+            answered = true
+            if (status in 200..299) {
+                // Read the body to its end and close only the stream: that is what lets
+                // HttpURLConnection hand this socket back for reuse.
+                val raw = request.inputStream.use { readAll(it) }
+                keepAlive = true
+                Attempt(parseAnswer(raw, language, fallbackOriginal))
+            } else {
+                val raw = request.errorStream?.use { readAll(it) }.orEmpty()
+                Attempt(Outcome(null, describeError(status, raw)))
             }
-            parseAnswer(raw, language, fallbackOriginal)
         } catch (error: Exception) {
-            Outcome(null, "Gemini 연결 실패: ${error.javaClass.simpleName}")
+            Attempt(
+                outcome = Outcome(null, "Gemini 연결 실패: ${error.javaClass.simpleName}"),
+                retry = shouldRetryOnFreshSocket(error, answered),
+            )
         } finally {
-            connection?.disconnect()
+            // Only a failed request tears its connection down; after a 200 the socket
+            // stays in the pool (saves a TLS handshake on every sentence).
+            if (!keepAlive) runCatching { connection?.disconnect() }
         }
+    }
+
+    /**
+     * True only for a request that failed before the server said anything at all — the
+     * signature of a pooled socket the other end had already closed. A timeout is not
+     * one (the request may be running at the server), and neither is anything that
+     * happened after a status arrived.
+     */
+    internal fun shouldRetryOnFreshSocket(error: Throwable, answered: Boolean): Boolean {
+        if (answered) return false
+        if (error is java.net.SocketTimeoutException) return false
+        return error is java.io.IOException
     }
 
     /**

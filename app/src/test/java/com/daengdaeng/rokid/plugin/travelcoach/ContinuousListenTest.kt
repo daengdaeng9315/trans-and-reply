@@ -14,6 +14,10 @@ import org.junit.Test
  * v0.2.1 shortens every wait so the closed microphone does not lose the other
  * person's next sentence: a translation holds 1.5 s of answering time (was 3.5 s),
  * and an ignored or wordless recording returns to listening in 0.3 s (was 1.2 s).
+ *
+ * v0.2.4 takes the answering time down to 1.0 s: the card stays on the glasses while
+ * the next listen runs, so a shorter hold costs nothing and the next turn starts
+ * half a second sooner.
  */
 class ContinuousListenTest {
     private fun armed(): ContinuousListen = ContinuousListen().also { it.arm(nowMs = 0L) }
@@ -50,16 +54,17 @@ class ContinuousListenTest {
 
         val delay = loop.onResult(nowMs = 10_000L)
         assertEquals(ContinuousListen.COOLDOWN_MS, delay)
-        // v0.2.1: 1.5 s, not the 3.5 s that made the microphone deaf to the next line.
-        assertEquals(ContinuousListen.COOLDOWN_MS, 1_500L)
+        // v0.2.4: 1.0 s, past the 1.5 s that kept the microphone shut while the other
+        // person had already started their next line.
+        assertEquals(ContinuousListen.COOLDOWN_MS, 1_000L)
         assertEquals(ContinuousListen.Phase.WAITING, loop.phase)
         assertTrue(loop.waiting)
         // Still the wearer's answering time.
-        assertFalse(loop.due(10_000L + 1_499L))
-        assertEquals(1L, loop.remainingMs(10_000L + 1_499L))
+        assertFalse(loop.due(10_000L + 999L))
+        assertEquals(1L, loop.remainingMs(10_000L + 999L))
         // And then the next listen is due by itself.
-        assertTrue(loop.due(10_000L + 1_500L))
-        assertEquals(0L, loop.remainingMs(10_000L + 1_500L))
+        assertTrue(loop.due(10_000L + 1_000L))
+        assertEquals(0L, loop.remainingMs(10_000L + 1_000L))
     }
 
     @Test

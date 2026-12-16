@@ -65,13 +65,15 @@ class ListenGateTest {
     }
 
     @Test
-    fun `one point one seconds of quiet after speech ends the sentence`() {
+    fun `zero point seven seconds of quiet after speech ends the sentence`() {
         val gate = ListenGate().apply { begin(0) }
         assertEquals(ListenGate.Decision.CONTINUE, gate.onLevel(loud, 100))
         assertTrue(gate.speechStarted)
-        assertEquals(ListenGate.Decision.CONTINUE, gate.onLevel(soft, 900))
-        assertEquals(ListenGate.Decision.CONTINUE, gate.onLevel(soft, 1_050))
-        assertEquals(ListenGate.Decision.DONE, gate.onLevel(soft, 1_200))
+        // v0.2.4: 0.7 s of quiet, 0.4 s sooner than the 1.1 s of v0.2.3.
+        assertEquals(700L, gate.silenceToStopMs)
+        assertEquals(ListenGate.Decision.CONTINUE, gate.onLevel(soft, 500))
+        assertEquals(ListenGate.Decision.CONTINUE, gate.onLevel(soft, 750))
+        assertEquals(ListenGate.Decision.DONE, gate.onLevel(soft, 800))
     }
 
     @Test
@@ -174,7 +176,7 @@ class ListenGateTest {
             now += 50
         }
         assertEquals(ListenGate.Decision.DONE, decided)
-        assertTrue("must close near 1_100 ms of quiet, not at the cap: ${gate.effectiveSilenceThreshold}", now < 4_000)
+        assertTrue("must close near 700 ms of quiet, not at the cap: ${gate.effectiveSilenceThreshold}", now < 4_000)
     }
 
     @Test

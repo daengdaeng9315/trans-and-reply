@@ -9,8 +9,8 @@ package com.daengdaeng.rokid.plugin.travelcoach
  * - Wait up to [waitForSpeechMs] (6 s) for the other person to start. A listen
  *   that hears nothing says so ([Decision.NOTHING]) instead of leaving "듣는 중…"
  *   on the glasses while the wearer waits for a sentence that never came.
- * - Once speech has been heard, [silenceToStopMs] (1.1 s) of quiet ends the
- *   sentence and the recording is sent ([Decision.DONE]).
+ * - Once speech has been heard, [silenceToStopMs] (0.7 s since v0.2.4) of quiet
+ *   ends the sentence and the recording is sent ([Decision.DONE]).
  * - [maxRecordMs] (12 s) caps one listen, so a noisy room cannot record forever
  *   ([Decision.MAX] — still sent, the wearer gets the translation of what came in).
  *
@@ -62,6 +62,16 @@ package com.daengdaeng.rokid.plugin.travelcoach
  * the listen opened on, not a sentence, so it is reported as "아무 말도 들리지 않았어요"
  * instead of being amplified and handed to Gemini as words.
  *
+ * ## v0.2.4: the end of a sentence comes sooner
+ *
+ * The wearer's feedback on v0.2.3 was that the translation works but the wait feels
+ * long. [silenceToStopMs] drops from 1.1 s to 0.7 s: after the other person stops,
+ * the recording is closed and sent 0.4 s earlier. It is still long enough that a
+ * breath or a soft syllable inside a sentence does not end it (the silent gaps
+ * inside a Japanese sentence are well under half a second), and the closes that
+ * v0.2.3 made relative to the room are unchanged — this only shortens the quiet
+ * that has to pass.
+ *
  * Pure Kotlin and time-injected on purpose: the JVM unit tests drive the whole
  * state machine with fake timestamps, no microphone.
  */
@@ -69,7 +79,7 @@ class ListenGate(
     val speechThreshold: Double = SPEECH_RMS,
     val silenceThreshold: Double = SILENCE_RMS,
     val waitForSpeechMs: Long = 6000L,
-    val silenceToStopMs: Long = 1100L,
+    val silenceToStopMs: Long = 700L,
     val maxRecordMs: Long = 12000L,
     /** Frames kept before the first speech frame, so the sentence does not start clipped. */
     val prerollFrames: Int = 3,

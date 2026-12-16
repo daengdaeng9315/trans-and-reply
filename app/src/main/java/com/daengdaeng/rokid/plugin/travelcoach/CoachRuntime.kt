@@ -16,7 +16,7 @@ import java.util.concurrent.Executors
  * v0.2.0 makes it the owner of two more things:
  *
  * - **연속 듣기** ([setContinuous]): after each translation it waits
- *   [ContinuousListen.COOLDOWN_MS] (1.5 s since v0.2.1) so the wearer can answer, then
+ *   [ContinuousListen.COOLDOWN_MS] (1.0 s since v0.2.4) so the wearer can answer, then
  *   asks the same microphone owner for the next listen — by itself, with no press. The
  *   owners ([CoachSettingsActivity], [PocketMicService]) never know about the loop; they
  *   only report what happened ([nothingHeard], [listenFailed], [noteListenCancelled],

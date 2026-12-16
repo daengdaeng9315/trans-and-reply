@@ -17,7 +17,7 @@ package com.daengdaeng.rokid.plugin.travelcoach
  *
  * Ending is deliberately not the same for every failure:
  *
- * - a sentence arrived ([onResult]) → [cooldownMs] (1.5 s) of quiet, which is the
+ * - a sentence arrived ([onResult]) → [cooldownMs] (1.0 s since v0.2.4) of quiet, which is the
  *   wearer's time to read the replies and start saying one — v0.2.1 shortens it from
  *   3.5 s because the other person does not wait, and a closed microphone loses
  *   their next sentence;
@@ -143,8 +143,14 @@ class ContinuousListen(
         /**
          * The wearer's time to answer. v0.2.1: 1.5 s instead of 3.5 s, because a longer
          * closed microphone lost the other person's next sentence during 연속 듣기.
+         *
+         * v0.2.4: 1.0 s. Nearly all of the old wait was spent after the wearer had
+         * already read the card, with the microphone still closed to the other person,
+         * so the next turn started half a second late on top of the model's own time.
+         * The card stays on the glasses while the next listen runs, so nothing is lost
+         * by answering a beat sooner.
          */
-        const val COOLDOWN_MS = 1_500L
+        const val COOLDOWN_MS = 1_000L
 
         /** Back to listening almost at once after an ignored or wordless recording. */
         const val RETRY_MS = 300L
