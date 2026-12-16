@@ -64,7 +64,7 @@ object MicAudioRecordOpener : AudioRecordOpener {
  * recogniser's.
  *
  * The listen ends on its own ([ListenGate]): 6 s of nothing before speech says so,
- * 1.1 s of quiet after speech closes the sentence, 12 s caps it. The wearer can end
+ * 0.7 s of quiet after speech closes the sentence (1.1 s until v0.2.4), 12 s caps it. The wearer can end
  * it sooner from the glasses ([finishNow]), which sends whatever was recorded once
  * it is at least 0.4 s long, or drops a shorter press.
  *

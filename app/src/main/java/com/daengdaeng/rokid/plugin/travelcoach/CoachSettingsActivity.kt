@@ -537,7 +537,7 @@ class CoachSettingsActivity : Activity() {
         addView(
             NexusUi.rowSub(
                 this@CoachSettingsActivity,
-                "켜 두면 상대 말이 끝날 때마다 번역하고, 대답할 시간 1.5초를 준 뒤 자동으로 다시 듣습니다. " +
+                "켜 두면 상대 말이 끝날 때마다 번역하고, 대답할 시간 1초를 준 뒤 자동으로 다시 듣습니다. " +
                     "그 사이에 들린 내 목소리(한국어)는 번역하지 않고 넘기고, 짧은 일본어는 그대로 번역합니다.",
             ),
         )
@@ -769,7 +769,7 @@ class CoachSettingsActivity : Activity() {
         continuousButton?.text = if (state.continuous) "연속 듣기 끄기" else "연속 듣기 켜기"
         continuousStateView?.text = when {
             state.continuous && state.continuousWaiting ->
-                "켜짐 · 대답 시간… 잠시 후 다시 듣습니다 (1.5초)"
+                "켜짐 · 대답 시간… 잠시 후 다시 듣습니다 (1초)"
             state.continuous -> "켜짐 · 말이 끝나면 번역하고 다시 듣습니다"
             state.micSource == CoachMicSource.GLASSES ->
                 "꺼짐 · 폰 마이크나 폰 내부 오디오를 골라야 연속 듣기가 됩니다 (지금은 안경 마이크)"
@@ -797,7 +797,7 @@ class CoachSettingsActivity : Activity() {
                 }
             state.micSource != CoachMicSource.PHONE ->
                 "안경 마이크로 듣도록 설정되어 있어요 · 이 화면을 켜 둘 필요 없이 안경에서 바로 듣습니다"
-            phoneListening && state.continuous -> "듣는 중… 말이 끝나면 번역하고 1.5초 뒤 다시 듣습니다"
+            phoneListening && state.continuous -> "듣는 중… 말이 끝나면 번역하고 1초 뒤 다시 듣습니다"
             phoneListening -> "듣는 중… 상대방 말이 끝나면 자동으로 번역합니다"
             state.busy -> "번역 중…"
             state.continuousWaiting -> "대답 시간… 잠시 후 다시 듣습니다"

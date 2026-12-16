@@ -99,7 +99,7 @@ object CoachPages {
                 state.continuous && state.continuousWaiting ->
                     ContinuousListen.MESSAGE_COOLDOWN + " · 누르면 멈춥니다"
                 state.continuous ->
-                    "켜짐 · 말이 끝나면 번역하고 1.5초 뒤 다시 듣습니다 · 내 목소리는 넘어갑니다"
+                    "켜짐 · 말이 끝나면 번역하고 1초 뒤 다시 듣습니다 · 내 목소리는 넘어갑니다"
                 state.micSource == CoachMicSource.GLASSES ->
                     "폰 마이크에서 동작합니다 · 설정에서 마이크를 폰으로 바꿔 주세요"
                 state.micSource == CoachMicSource.INTERNAL && !state.internalActive ->
