@@ -32,6 +32,36 @@ package com.daengdaeng.rokid.plugin.travelcoach
  * audio model filled the silence in. 380 still catches a person a metre away and a
  * phone on a table, while a quiet shop's room tone (tens of RMS) stays below both.
  *
+ * ## v0.2.3: the thresholds follow the room ([adaptiveNoiseFloor])
+ *
+ * 380/200 are right for a quiet room and wrong for a car. Moving, with the phone in
+ * the wearer's hand, the background alone sits near or above 380: every frame counted
+ * as speech, so a listen opened without anyone talking, and after the sentence ended
+ * the background never fell under 200 to close it — the gate filled all 12 s and sent
+ * the lot. Two changes, both level-only and both pure:
+ *
+ * 1. **A noise floor** ([noiseFloor]) is estimated from the frames that are too quiet
+ *    to be speech, with a floor that rises quickly when the room gets louder and falls
+ *    slowly when it gets quieter. From it:
+ *    `effectiveSpeech = max(speechThreshold, noiseFloor · 2.2)` and
+ *    `effectiveSilence = max(silenceThreshold, noiseFloor · 1.4)`, so in a quiet room
+ *    (floor of tens) both are exactly the v0.1.8 values, and in a noisy one they rise
+ *    above the background. Both are capped ([MAX_EFFECTIVE_SPEECH],
+ *    [MAX_EFFECTIVE_SILENCE]) so a burst cannot make the gate deaf, and the estimate
+ *    needs [MIN_NOISE_FRAMES] frames before it is believed, so one quiet frame does not
+ *    move anything.
+ * 2. **The silence that ends a sentence is also relative to how loud the sentence
+ *    was** ([SILENCE_PEAK_RATIO] of [peakLevel], capped by [MAX_PEAK_SILENCE]): a
+ *    sentence is over when the level falls to a fraction of its own peaks. That closes
+ *    a listen promptly even when the background is louder than [silenceThreshold] and
+ *    the floor could not be measured (background louder than the speech threshold has
+ *    no quiet frame to learn from).
+ *
+ * [carriesWords] is the last line of defence, used by [PhoneAudioRecorder] before it
+ * sends anything: a recording that never rose above its own average is the background
+ * the listen opened on, not a sentence, so it is reported as "아무 말도 들리지 않았어요"
+ * instead of being amplified and handed to Gemini as words.
+ *
  * Pure Kotlin and time-injected on purpose: the JVM unit tests drive the whole
  * state machine with fake timestamps, no microphone.
  */
@@ -43,6 +73,8 @@ class ListenGate(
     val maxRecordMs: Long = 12000L,
     /** Frames kept before the first speech frame, so the sentence does not start clipped. */
     val prerollFrames: Int = 3,
+    /** Follow the room's background level (v0.2.3). False restores the fixed 380/200 gate. */
+    val adaptiveNoiseFloor: Boolean = true,
 ) {
     enum class Decision {
         /** Keep listening. */
@@ -64,9 +96,45 @@ class ListenGate(
     private var speechFrame = -1
     private var speechSeen = false
 
+    /** Loudest frame of this listen, in RMS — what [carriesWords] compares against. */
+    private var loudest = 0.0
+
+    /** Frames believed to be background, and their running RMS estimate. */
+    private var noiseFrames = 0
+    private var floor = 0.0
+
     /** True once the other person has started talking in this listen. */
     val speechStarted: Boolean
         get() = speechSeen
+
+    /** The loudest frame seen so far, as RMS. */
+    val peakLevel: Double
+        get() = loudest
+
+    /** The background level estimated from this listen's quiet frames, as RMS. */
+    val noiseFloor: Double
+        get() = if (adaptiveNoiseFloor && noiseFrames >= MIN_NOISE_FRAMES) floor else 0.0
+
+    /** The level a frame must reach to start speech here — [speechThreshold] in a quiet room. */
+    val effectiveSpeechThreshold: Double
+        get() = if (!adaptiveNoiseFloor) {
+            speechThreshold
+        } else {
+            maxOf(speechThreshold, (noiseFloor * SPEECH_NOISE_RATIO).coerceAtMost(MAX_EFFECTIVE_SPEECH))
+        }
+
+    /**
+     * The level a frame keeps a sentence alive at: [silenceThreshold] in a quiet room,
+     * raised with the background and with how loud this sentence itself was.
+     */
+    val effectiveSilenceThreshold: Double
+        get() {
+            if (!adaptiveNoiseFloor) return silenceThreshold
+            val byNoise = maxOf(silenceThreshold, (noiseFloor * SILENCE_NOISE_RATIO).coerceAtMost(MAX_EFFECTIVE_SILENCE))
+            val byOwnPeak = maxOf(silenceThreshold, (loudest * SILENCE_PEAK_RATIO).coerceAtMost(MAX_PEAK_SILENCE))
+            // Never above 80 % of the start level: a sentence must be closable.
+            return maxOf(byNoise, byOwnPeak).coerceAtMost(effectiveSpeechThreshold * 0.8)
+        }
 
     fun begin(nowMs: Long) {
         beginMs = nowMs
@@ -74,26 +142,48 @@ class ListenGate(
         frames = 0
         speechFrame = -1
         speechSeen = false
+        loudest = 0.0
+        noiseFrames = 0
+        floor = 0.0
     }
 
     /** Feeds one frame's level and the clock reading taken when it was read. */
     fun onLevel(rms: Double, nowMs: Long): Decision {
         val index = frames
         frames += 1
+        if (rms > loudest) loudest = rms
+        val speechLevel = effectiveSpeechThreshold
+        val silenceLevel = effectiveSilenceThreshold
         if (!speechSeen) {
-            if (rms >= speechThreshold) {
+            if (rms >= speechLevel) {
                 speechSeen = true
                 speechFrame = index
                 lastVoiceMs = nowMs
-            } else if (nowMs - beginMs >= waitForSpeechMs) {
-                return Decision.NOTHING
+            } else {
+                // Too quiet to be speech: this is what the room sounds like here.
+                followNoise(rms)
+                if (nowMs - beginMs >= waitForSpeechMs) return Decision.NOTHING
             }
         } else {
-            if (rms >= silenceThreshold) lastVoiceMs = nowMs
-            if (nowMs - lastVoiceMs >= silenceToStopMs) return Decision.DONE
+            if (rms >= silenceLevel) {
+                lastVoiceMs = nowMs
+            } else {
+                followNoise(rms)
+                if (nowMs - lastVoiceMs >= silenceToStopMs) return Decision.DONE
+            }
         }
         if (nowMs - beginMs >= maxRecordMs) return Decision.MAX
         return Decision.CONTINUE
+    }
+
+    /**
+     * Moves the background estimate toward [rms]: up quickly when the room turns out to
+     * be louder than assumed, down slowly so a single quiet gap does not reset it.
+     */
+    private fun followNoise(rms: Double) {
+        val rate = if (rms > floor) NOISE_RISE else NOISE_FALL
+        floor += (rms - floor) * rate
+        if (noiseFrames < Int.MAX_VALUE) noiseFrames += 1
     }
 
     /**
@@ -122,5 +212,54 @@ class ListenGate(
 
         /** 50 ms of 16 kHz mono 16-bit audio — the frame the recorder reads. */
         const val FRAME_BYTES = 1600
+
+        /** How far above the background a frame must sit to open a listen. */
+        const val SPEECH_NOISE_RATIO = 2.2
+
+        /** How far above the background a frame must sit to keep one alive. */
+        const val SILENCE_NOISE_RATIO = 1.4
+
+        /** The far end of a sentence: this share of the loudest frame counts as quiet. */
+        const val SILENCE_PEAK_RATIO = 0.4
+
+        /** Quiet frames needed before the background estimate is trusted (150 ms). */
+        const val MIN_NOISE_FRAMES = 3
+
+        /** Per-frame step of the estimate when the room turns out louder. */
+        const val NOISE_RISE = 0.25
+
+        /** Per-frame step when it turns out quieter. */
+        const val NOISE_FALL = 0.10
+
+        /** Ceiling of the start level, so a burst cannot make the gate deaf to a voice. */
+        const val MAX_EFFECTIVE_SPEECH = 1400.0
+
+        /** Ceiling of the silence level (a car at speed is around 700). */
+        const val MAX_EFFECTIVE_SILENCE = 800.0
+
+        /** Ceiling of the part of the silence level that follows the sentence's own peak. */
+        const val MAX_PEAK_SILENCE = 1200.0
+
+        /**
+         * A finished recording with words in it rises and falls; the background a listen
+         * opened on by mistake is one flat level. False when a recording is all one level
+         * and already loud — [PhoneAudioRecorder] then reports "아무 말도 들리지 않았어요"
+         * instead of amplifying noise into a sentence for Gemini.
+         *
+         * [meanRms] is the mean of the whole recording, [peakRms] its loudest frame, and
+         * [quietBelow] the level under which a recording is accepted without question (a
+         * quiet room: whatever opened the gate there was louder than the room).
+         */
+        fun carriesWords(
+            meanRms: Double,
+            peakRms: Double,
+            quietBelow: Double = SPEECH_RMS * 1.2,
+        ): Boolean {
+            if (meanRms < quietBelow) return true
+            return peakRms >= meanRms * FLATNESS_RATIO
+        }
+
+        /** Peak-to-mean a recording with syllables in it reaches; flat noise stays near 1. */
+        const val FLATNESS_RATIO = 1.7
     }
 }

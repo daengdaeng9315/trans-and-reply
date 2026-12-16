@@ -198,6 +198,11 @@ class InternalAudioService : Service() {
         CoachRuntime.setMicPermissionNeeded(false)
         val session = PhoneAudioRecorder(
             opener = PlaybackCaptureOpener(token),
+            // v0.2.3: no high-pass here. The low end of music and video is part of what
+            // is being translated, and it is not a pocket's rumble. And no flat-noise
+            // refusal: music holds one level by nature, unlike a room.
+            highPassHz = null,
+            rejectFlatNoise = false,
             // Media is louder and has less room tone than a room: give the sentence a
             // little longer to start (a paused video, a gap between lines), split it on a
             // shorter quiet, and allow a longer single line than a spoken exchange.

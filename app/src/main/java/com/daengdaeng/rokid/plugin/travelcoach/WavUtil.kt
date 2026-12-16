@@ -25,6 +25,13 @@ object WavUtil {
     /** Peak [normalizePcm] lifts a quiet recording to (of 32767, so ~3 dB of headroom). */
     const val DEFAULT_TARGET_PEAK = 24_000
 
+    /**
+     * Where [HighPassFilter] cuts the phone microphone (v0.2.3): under a voice, over the
+     * cloth rub, the seat and the road. Around 160 Hz a man's voice loses about 3 dB and
+     * everything a pocket throws at the microphone goes.
+     */
+    const val DEFAULT_HIGH_PASS_HZ = 160.0
+
     /** The most [normalizePcm] will amplify by, so a silent room stays quiet. */
     const val DEFAULT_MAX_GAIN = 4.0f
 

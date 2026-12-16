@@ -68,6 +68,18 @@ object MicAudioRecordOpener : AudioRecordOpener {
  * it sooner from the glasses ([finishNow]), which sends whatever was recorded once
  * it is at least 0.4 s long, or drops a shorter press.
  *
+ * v0.2.3 filters the microphone before anything else happens: each frame goes through
+ * [highPass] (a 160 Hz high-pass, [HighPassFilter]) the moment it is read, so the level
+ * [ListenGate] measures, the samples kept in the buffer and the WAV handed to Gemini
+ * are all the same audio with the pocket's cloth rub, the seat and the road noise
+ * below a voice taken out. The phone's own playback ([InternalAudioService]) passes
+ * `highPass = null` so music keeps its bass.
+ *
+ * v0.2.3 also refuses to send noise as words: a recording whose level never rose above
+ * its own average ([ListenGate.carriesWords]) ends as "아무 말도 들리지 않았어요"
+ * instead of being amplified ([WavUtil.normalizePcm]) and sent for Gemini to invent a
+ * sentence from.
+ *
  * Recording runs on its own daemon thread; every callback is posted to the main
  * looper, and no entry point — [start], [finishNow], [cancel], the read loop, the
  * callback itself — may throw into the caller. A `Throwable` anywhere becomes one
@@ -80,6 +92,15 @@ object MicAudioRecordOpener : AudioRecordOpener {
 class PhoneAudioRecorder(
     private val opener: AudioRecordOpener = MicAudioRecordOpener,
     private val gate: ListenGate = ListenGate(),
+    /** Cutoff of the high-pass filter every frame passes before it is measured; null for none. */
+    private val highPassHz: Double? = WavUtil.DEFAULT_HIGH_PASS_HZ,
+    /**
+     * v0.2.3: refuse a recording that never rose above its own average
+     * ([ListenGate.carriesWords]) instead of sending it as words. Right for a room; for
+     * the phone's own playback ([InternalAudioService]) music is one steady level by
+     * nature, so that path turns it off.
+     */
+    private val rejectFlatNoise: Boolean = true,
     private val startMessage: String = MESSAGE_START,
     private val permissionMessage: String = MESSAGE_PERMISSION,
     private val nothingMessage: String = MESSAGE_NOTHING,
@@ -182,6 +203,7 @@ class PhoneAudioRecorder(
             post { runCatching { onStarted() } }
 
             val frame = ByteArray(ListenGate.FRAME_BYTES)
+            val highPass = highPassHz?.let { HighPassFilter(cutoffHz = it) }
             gate.begin(SystemClock.elapsedRealtime())
             while (!stopping) {
                 val read = rec.read(frame, 0, frame.size)
@@ -190,6 +212,9 @@ class PhoneAudioRecorder(
                     return
                 }
                 if (read == 0) continue
+                // v0.2.3: the rumble goes first, so what follows measures and sends only
+                // what a voice lives in. State is kept between frames (no 50 ms step).
+                runCatching { highPass?.processInPlace(frame, 0, read) }
                 pcm.append(frame, read)
                 val now = SystemClock.elapsedRealtime()
                 when (gate.onLevel(WavUtil.rms(frame, 0, read), now)) {
@@ -229,14 +254,22 @@ class PhoneAudioRecorder(
         if (!markFinished()) return
         val bytes = pcm.snapshot()
         val drop = gate.leadingBytesToDrop(ListenGate.FRAME_BYTES).coerceAtMost(bytes.size)
+        if (WavUtil.durationMs(bytes.size - drop) < MIN_SEND_MS) {
+            post { runCatching { onNothing(nothingMessage) } }
+            return
+        }
+        // v0.2.3: the background a listen opened on by mistake is one flat level, a
+        // sentence is not. Sending it anyway would only be amplified first and read
+        // back as words that were never said.
+        val mean = WavUtil.rms(bytes, drop, bytes.size - drop)
+        if (rejectFlatNoise && !ListenGate.carriesWords(mean, gate.peakLevel)) {
+            post { runCatching { onNothing(nothingMessage) } }
+            return
+        }
         // v0.1.7: lift what came in to a fixed peak before Gemini hears it, so a
         // quiet or distant sentence is as easy to recognise as a loud one.
         val samples = WavUtil.normalizePcm(bytes, drop)
         val wav = WavUtil.wrap(samples)
-        if (WavUtil.durationMs(wav.size - WavUtil.HEADER_BYTES) < MIN_SEND_MS) {
-            post { runCatching { onNothing(nothingMessage) } }
-            return
-        }
         post { runCatching { onRecorded(wav) } }
     }
 

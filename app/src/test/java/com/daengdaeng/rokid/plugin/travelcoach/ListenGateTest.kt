@@ -129,4 +129,125 @@ class ListenGateTest {
         assertEquals(0, gate.leadingFramesToDrop())
         assertEquals(0, gate.leadingBytesToDrop(ListenGate.FRAME_BYTES))
     }
+
+    // ---- v0.2.3: a car, a street, a pocket --------------------------------
+
+    @Test
+    fun `a noisy street does not open a listen on its own background`() {
+        // A car or a windy street: about 330 RMS of background, still under 380, but a
+        // rustle on top of it used to land above the start level again and again.
+        val gate = ListenGate().apply { begin(0) }
+        for (frame in 0 until 40) {
+            assertEquals(ListenGate.Decision.CONTINUE, gate.onLevel(330.0, frame * 50L))
+        }
+        assertFalse(gate.speechStarted)
+        // After 150 ms of background the gate starts above it, not at 380.
+        assertTrue(gate.effectiveSpeechThreshold > ListenGate.SPEECH_RMS)
+        assertTrue(gate.effectiveSpeechThreshold > 330.0 * ListenGate.SPEECH_NOISE_RATIO * 0.9)
+    }
+
+    @Test
+    fun `a voice over that background still opens the listen`() {
+        val gate = ListenGate().apply { begin(0) }
+        for (frame in 0 until 20) gate.onLevel(320.0, frame * 50L)
+        assertEquals(ListenGate.Decision.CONTINUE, gate.onLevel(900.0, 20 * 50L))
+        assertTrue(gate.speechStarted)
+    }
+
+    @Test
+    fun `the sentence closes over a background that never falls under 200`() {
+        // The heart of the v0.2.2 complaint: after the other person stopped, the car's
+        // background stayed above 200, so the listen ran to the 12-second cap.
+        val gate = ListenGate().apply { begin(0) }
+        var now = 0L
+        for (frame in 0 until 20) {
+            gate.onLevel(320.0, now)
+            now += 50
+        }
+        assertEquals(ListenGate.Decision.CONTINUE, gate.onLevel(1_400.0, now))
+        now += 50
+        var decided: ListenGate.Decision? = null
+        // The talking ends; the street goes on at 330.
+        while (now <= 12_000 && decided == null) {
+            val decision = gate.onLevel(330.0, now)
+            if (decision != ListenGate.Decision.CONTINUE) decided = decision
+            now += 50
+        }
+        assertEquals(ListenGate.Decision.DONE, decided)
+        assertTrue("must close near 1_100 ms of quiet, not at the cap: ${gate.effectiveSilenceThreshold}", now < 4_000)
+    }
+
+    @Test
+    fun `a quiet room keeps exactly the v0_1_8 levels`() {
+        val gate = ListenGate().apply { begin(0) }
+        for (frame in 0 until 40) gate.onLevel(40.0, frame * 50L)
+        assertEquals(ListenGate.SPEECH_RMS, gate.effectiveSpeechThreshold, 0.001)
+        assertEquals(ListenGate.SILENCE_RMS, gate.effectiveSilenceThreshold, 0.001)
+    }
+
+    @Test
+    fun `the noise floor is capped so a burst cannot make the gate deaf`() {
+        // A hand over the microphone, a door slamming: the start level may rise with the
+        // background but never past what a person a metre away still reaches.
+        val gate = ListenGate().apply { begin(0) }
+        for (frame in 0 until 40) gate.onLevel(370.0, frame * 50L)
+        assertTrue(gate.effectiveSpeechThreshold <= ListenGate.MAX_EFFECTIVE_SPEECH)
+        assertTrue(gate.effectiveSilenceThreshold <= ListenGate.MAX_EFFECTIVE_SILENCE)
+        assertTrue(gate.effectiveSilenceThreshold < gate.effectiveSpeechThreshold)
+    }
+
+    @Test
+    fun `two quiet frames are not yet a background`() {
+        val gate = ListenGate().apply { begin(0) }
+        gate.onLevel(370.0, 0)
+        gate.onLevel(370.0, 50)
+        assertEquals(0.0, gate.noiseFloor, 0.0)
+        assertEquals(ListenGate.SPEECH_RMS, gate.effectiveSpeechThreshold, 0.001)
+    }
+
+    @Test
+    fun `a sentence is not closed while it keeps rising above its own quiet`() {
+        // Peaks 900, syllables at 450: well over the 200 of a quiet room and over the
+        // peak-relative level too, so nothing closes early.
+        val gate = ListenGate().apply { begin(0) }
+        var now = 0L
+        repeat(30) {
+            gate.onLevel(900.0, now)
+            now += 50
+            gate.onLevel(450.0, now)
+            now += 50
+        }
+        assertTrue(gate.speechStarted)
+    }
+
+    @Test
+    fun `the fixed gate is still available for a source that is not a room`() {
+        val gate = ListenGate(adaptiveNoiseFloor = false).apply { begin(0) }
+        for (frame in 0 until 40) gate.onLevel(330.0, frame * 50L)
+        assertEquals(ListenGate.SPEECH_RMS, gate.effectiveSpeechThreshold, 0.0)
+        assertEquals(ListenGate.SILENCE_RMS, gate.effectiveSilenceThreshold, 0.0)
+    }
+
+    // ---- v0.2.3: words or the background -------------------------------
+
+    @Test
+    fun `a recording that never rises above its own average is not words`() {
+        // What a listen opened on a car's background looks like: one flat level.
+        assertFalse(ListenGate.carriesWords(meanRms = 700.0, peakRms = 760.0))
+        assertFalse(ListenGate.carriesWords(meanRms = 500.0, peakRms = 560.0))
+    }
+
+    @Test
+    fun `a sentence has peaks well over its own average`() {
+        assertTrue(ListenGate.carriesWords(meanRms = 700.0, peakRms = 2_400.0))
+        assertTrue(ListenGate.carriesWords(meanRms = 900.0, peakRms = 1_600.0))
+    }
+
+    @Test
+    fun `a quiet recording is taken as it is`() {
+        // A distant voice in a quiet room averages well under 456: whatever opened the
+        // gate there was louder than the room, so no flatness test applies.
+        assertTrue(ListenGate.carriesWords(meanRms = 180.0, peakRms = 200.0))
+        assertTrue(ListenGate.carriesWords(meanRms = 0.0, peakRms = 0.0))
+    }
 }
