@@ -133,4 +133,69 @@ class ContinuousListenTest {
     fun `the status line of the cooldown is the one the glasses show`() {
         assertEquals("대답 시간… 잠시 후 다시 듣습니다", ContinuousListen.MESSAGE_COOLDOWN)
     }
+
+    // ---- v0.2.5: a wake-up that arrives early must not end the loop ---------
+
+    @Test
+    fun `a wake-up at the end of the wait listens at once`() {
+        val loop = armed()
+        loop.onRecorded()
+        loop.onResult(nowMs = 1_000L)
+        assertEquals(ContinuousListen.Wake.Listen, loop.wake(1_000L + ContinuousListen.COOLDOWN_MS))
+        assertEquals(ContinuousListen.Wake.Listen, loop.wake(1_000L + ContinuousListen.COOLDOWN_MS + 40L))
+    }
+
+    @Test
+    fun `a wake-up one millisecond early is asked again, not dropped`() {
+        // The v0.2.4 bug: postDelayed counts uptime milliseconds while due() counted
+        // elapsedRealtime, so a runnable that fired 1 ms early returned and the loop died.
+        val loop = armed()
+        loop.onRecorded()
+        loop.onResult(nowMs = 10_000L)
+        val early = loop.wake(10_000L + ContinuousListen.COOLDOWN_MS - 1L)
+        assertEquals(ContinuousListen.Wake.Again(1L), early)
+        assertEquals(1L, (early as ContinuousListen.Wake.Again).afterMs)
+        // And the re-post that follows it finds the wait over.
+        assertEquals(ContinuousListen.Wake.Listen, loop.wake(10_000L + ContinuousListen.COOLDOWN_MS))
+    }
+
+    @Test
+    fun `a wake-up that arrives late still listens once`() {
+        val loop = armed()
+        loop.onRecorded()
+        loop.onNoSpeech(nowMs = 5_000L)
+        assertEquals(ContinuousListen.Wake.Listen, loop.wake(60_000L))
+    }
+
+    @Test
+    fun `a wake-up has nothing to do when the loop is off, stopped or already listening`() {
+        assertEquals(ContinuousListen.Wake.Idle, ContinuousListen().wake(0L))
+        val stopped = armed()
+        stopped.onRecorded()
+        stopped.onStop(nowMs = 0L, reason = "무료 한도를 넘었어요")
+        assertEquals(ContinuousListen.Wake.Idle, stopped.wake(999_999L))
+        // A press opened a listen first: the pending wake-up must not open a second one.
+        val listening = armed()
+        listening.onRecorded()
+        listening.onResult(nowMs = 0L)
+        listening.onListenStarted()
+        assertEquals(ContinuousListen.Wake.Idle, listening.wake(10_000L))
+        // Turning it off inside the wait does the same.
+        val off = armed()
+        off.onRecorded()
+        off.onResult(nowMs = 0L)
+        off.disarm(nowMs = 10L)
+        assertEquals(ContinuousListen.Wake.Idle, off.wake(10_000L))
+    }
+
+    @Test
+    fun `a wait extended while the runnable was posted is waited out again`() {
+        val loop = armed()
+        loop.onRecorded()
+        loop.onResult(nowMs = 0L)
+        // A second answer moved the wait to a later moment before the first runnable fired.
+        loop.onResult(nowMs = 500L)
+        assertEquals(ContinuousListen.Wake.Again(500L), loop.wake(1_000L))
+        assertEquals(ContinuousListen.Wake.Listen, loop.wake(1_500L))
+    }
 }

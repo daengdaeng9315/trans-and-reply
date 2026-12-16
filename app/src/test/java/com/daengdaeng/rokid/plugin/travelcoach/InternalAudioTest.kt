@@ -196,11 +196,11 @@ class InternalAudioTest {
         assertTrue(gate.speechStarted)
         assertEquals(ListenGate.Decision.CONTINUE, gate.onLevel(100.0, 6_500L))
         assertEquals(ListenGate.Decision.DONE, gate.onLevel(100.0, 7_000L))
-        // The phone microphone's own gate still stops after 0.7 s of quiet (v0.2.4).
+        // The phone microphone's own gate still stops after 1.0 s of quiet (v0.2.5).
         val phone = ListenGate().apply { begin(0L) }
         assertEquals(ListenGate.Decision.CONTINUE, phone.onLevel(900.0, 50L))
-        assertEquals(ListenGate.Decision.CONTINUE, phone.onLevel(100.0, 700L))
-        assertEquals(ListenGate.Decision.DONE, phone.onLevel(100.0, 800L))
+        assertEquals(ListenGate.Decision.CONTINUE, phone.onLevel(100.0, 1_000L))
+        assertEquals(ListenGate.Decision.DONE, phone.onLevel(100.0, 1_100L))
     }
 
     @Test

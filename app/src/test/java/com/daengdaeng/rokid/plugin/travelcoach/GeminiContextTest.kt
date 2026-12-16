@@ -202,11 +202,27 @@ class GeminiContextTest {
         assertTrue(GeminiClient.requiresUserFix("폰 설정에서 Gemini API 키를 먼저 저장해 주세요"))
         assertTrue(GeminiClient.requiresUserFix("무료 한도를 넘었어요. 잠시 뒤 다시 시도해 주세요"))
         assertTrue(GeminiClient.requiresUserFix("API 키가 승인되지 않았어요 (키·프로젝트 확인)"))
+        assertTrue(GeminiClient.requiresUserFix("요청이 거부됐어요 (모델 이름·키 확인) · API key not valid"))
+        assertTrue(GeminiClient.requiresUserFix("모델 이름을 찾을 수 없어요. 모델 칸을 확인해 주세요"))
         assertFalse(GeminiClient.requiresUserFix(GeminiClient.MESSAGE_NO_SPEECH))
         assertFalse(GeminiClient.requiresUserFix("아무 말도 들리지 않았어요"))
         assertFalse(GeminiClient.requiresUserFix(GeminiClient.MESSAGE_IGNORED))
         assertFalse(GeminiClient.requiresUserFix(null))
         assertFalse(GeminiClient.requiresUserFix(" "))
+    }
+
+    @Test
+    fun `a temporary failure keeps the loop listening`() {
+        // v0.2.5: a tunnel, a hotel's Wi-Fi, one 500, one answer that did not parse — all
+        // of them ended 연속 듣기 in v0.2.4. Each is worth the next listen instead.
+        assertFalse(GeminiClient.requiresUserFix("Gemini 연결 실패: UnknownHostException"))
+        assertFalse(GeminiClient.requiresUserFix("Gemini 연결 실패: SocketTimeoutException"))
+        assertFalse(GeminiClient.requiresUserFix("Gemini 서버 오류(500). 잠시 뒤 다시 시도해 주세요"))
+        assertFalse(GeminiClient.requiresUserFix("Gemini 서버 오류(503). 잠시 뒤 다시 시도해 주세요"))
+        assertFalse(GeminiClient.requiresUserFix("Gemini 응답을 읽지 못했어요. 모델 이름을 확인해 주세요"))
+        assertFalse(GeminiClient.requiresUserFix("Gemini가 JSON이 아닌 답을 보냈어요. 다시 시도해 주세요"))
+        assertFalse(GeminiClient.requiresUserFix("Gemini 응답을 해석하지 못했어요"))
+        assertFalse(GeminiClient.requiresUserFix("Gemini 응답에 번역이 없었어요"))
     }
 
     // ---- the context store -------------------------------------------------

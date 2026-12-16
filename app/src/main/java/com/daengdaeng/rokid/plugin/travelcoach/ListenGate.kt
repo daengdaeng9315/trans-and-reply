@@ -9,7 +9,7 @@ package com.daengdaeng.rokid.plugin.travelcoach
  * - Wait up to [waitForSpeechMs] (6 s) for the other person to start. A listen
  *   that hears nothing says so ([Decision.NOTHING]) instead of leaving "듣는 중…"
  *   on the glasses while the wearer waits for a sentence that never came.
- * - Once speech has been heard, [silenceToStopMs] (0.7 s since v0.2.4) of quiet
+ * - Once speech has been heard, [silenceToStopMs] (1.0 s since v0.2.5) of quiet
  *   ends the sentence and the recording is sent ([Decision.DONE]).
  * - [maxRecordMs] (12 s) caps one listen, so a noisy room cannot record forever
  *   ([Decision.MAX] — still sent, the wearer gets the translation of what came in).
@@ -72,6 +72,19 @@ package com.daengdaeng.rokid.plugin.travelcoach
  * v0.2.3 made relative to the room are unchanged — this only shortens the quiet
  * that has to pass.
  *
+ * ## v0.2.5: 0.7 s was too soon
+ *
+ * 0.7 s fixed the wait but broke the sentence: a person who stops a moment after a
+ * first word ("한마디 했는데 인식해버리네") had the rest of the sentence cut off, and
+ * what came after was then recorded into the next listen, where it arrived without
+ * its beginning. A breath in the middle of a Japanese sentence is 0.5–0.9 s, so
+ * 0.7 s sat right inside the range of an ordinary pause. [silenceToStopMs] goes
+ * back up to 1.0 s — 0.3 s later than v0.2.4 and still 0.1 s sooner than v0.2.3's
+ * 1.1 s — which survives a breath and a thinking pause between clauses while a
+ * finished sentence is still sent almost at once. The 1.0 s answering time of 연속
+ * 듣기 follows the same number ([ContinuousListen.COOLDOWN_MS]), so the two waits
+ * the other person experiences are one length.
+ *
  * Pure Kotlin and time-injected on purpose: the JVM unit tests drive the whole
  * state machine with fake timestamps, no microphone.
  */
@@ -79,7 +92,7 @@ class ListenGate(
     val speechThreshold: Double = SPEECH_RMS,
     val silenceThreshold: Double = SILENCE_RMS,
     val waitForSpeechMs: Long = 6000L,
-    val silenceToStopMs: Long = 700L,
+    val silenceToStopMs: Long = 1000L,
     val maxRecordMs: Long = 12000L,
     /** Frames kept before the first speech frame, so the sentence does not start clipped. */
     val prerollFrames: Int = 3,

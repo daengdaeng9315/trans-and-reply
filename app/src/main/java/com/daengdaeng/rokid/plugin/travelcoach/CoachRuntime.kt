@@ -278,12 +278,18 @@ object CoachRuntime {
         if (!continuous.armed) return
         val runnable = Runnable {
             nextListen = null
-            if (!continuous.armed) return@Runnable
-            if (!continuous.due(now())) return@Runnable
-            listenAgain()
+            // v0.2.5: ask the state machine instead of a bare `due` check. A wake-up that
+            // arrives before the wait is up (postDelayed counts uptime milliseconds, the
+            // wait counts elapsedRealtime, and the two drift while the phone sleeps) is
+            // re-posted for the little that is left rather than dropping the loop.
+            when (val wake = continuous.wake(now())) {
+                ContinuousListen.Wake.Listen -> listenAgain()
+                is ContinuousListen.Wake.Again -> scheduleNext(wake.afterMs)
+                ContinuousListen.Wake.Idle -> Unit
+            }
         }
         nextListen = runnable
-        main.postDelayed(runnable, delayMs)
+        main.postDelayed(runnable, delayMs.coerceAtLeast(0L))
     }
 
     /**

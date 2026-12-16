@@ -52,6 +52,22 @@ class ContinuousListen(
         STOPPED,
     }
 
+    /**
+     * What a scheduled wake-up has to do when it fires ([wake]). v0.2.5: the three
+     * answers are explicit so a wake-up that arrives a millisecond early can be put
+     * back in the handler instead of being thrown away.
+     */
+    sealed interface Wake {
+        /** The wait is over: listen now (or, from [Phase.LISTENING], keep the loop alive). */
+        data object Listen : Wake
+
+        /** Fired early (a clock tick of 1 ms, a clock pair that disagrees): wait this much more. */
+        data class Again(val afterMs: Long) : Wake
+
+        /** Nothing to do: the loop is off, stopped, or already listening. */
+        data object Idle : Wake
+    }
+
     var phase: Phase = Phase.OFF
         private set
 
@@ -127,6 +143,32 @@ class ContinuousListen(
 
     /** True when the cooldown is over and the next listen should start now. */
     fun due(nowMs: Long): Boolean = armed && phase == Phase.WAITING && nowMs >= waitUntilMs
+
+    /**
+     * What a scheduled wake-up must do at [nowMs] — the one place a posted runnable
+     * asks the state machine, so it can never drop the loop.
+     *
+     * v0.2.5: before this, the runnable asked [due] and returned when it was false. The
+     * wait was posted with `Handler.postDelayed` (uptime milliseconds) and [due] was
+     * measured with `SystemClock.elapsedRealtime()`. Those two clocks are not the same
+     * number — they drift apart while the phone sleeps — so a wake-up that arrived one
+     * millisecond early found `due` false and the loop ended there, silently, exactly
+     * when the screen was off in a pocket. [Wake.Again] turns that case back into a
+     * short re-post instead of the end of the conversation.
+     */
+    fun wake(nowMs: Long): Wake {
+        if (!armed) return Wake.Idle
+        return when (phase) {
+            Phase.WAITING -> {
+                val left = waitUntilMs - nowMs
+                if (left > 0L) Wake.Again(left) else Wake.Listen
+            }
+            // Already listening (a press opened it first): the wake-up has nothing to do,
+            // and must not open a second recording.
+            Phase.LISTENING -> Wake.Idle
+            else -> Wake.Idle
+        }
+    }
 
     /** Milliseconds left in the cooldown, 0 when not waiting. */
     fun remainingMs(nowMs: Long): Long =

@@ -454,13 +454,38 @@ object GeminiClient {
      * retrying every few seconds: no key, no grant, a refused key, a wrong model name
      * or the free quota. \"아무 말도 들리지 않았어요\" is not one of them — that is just
      * a quiet room, and the loop carries on.
+     *
+     * v0.2.5: a transient failure no longer counts. Until v0.2.4 everything except no
+     * speech and ignored returned true, so a taxi's tunnel or a hotel's flaky Wi-Fi
+     * ("Gemini 연결 실패: UnknownHostException"), a 500 from the server, or one answer the
+     * parser could not read ended 연속 듣기 for good — the wearer saw the error on the
+     * glasses and had to press again. Those are all worth one more listen: the recording
+     * of the next sentence replaces the message within a second. Only what the wearer can
+     * actually change (key, model, quota) still ends the loop.
      */
     fun requiresUserFix(error: String?): Boolean {
         if (error.isNullOrBlank()) return false
         if (error == MESSAGE_NO_SPEECH || error == MESSAGE_IGNORED) return false
         if (error == "아무 말도 들리지 않았어요") return false
+        // A temporary failure: the network, the server, or an answer that did not parse.
+        // The next listen is the retry, so the loop stays on.
+        if (TRANSIENT_ERRORS.any { error.startsWith(it) }) return false
         return true
     }
+
+    /**
+     * The first words of every error that is worth another listen (v0.2.5): a dropped
+     * connection, a 5xx, and the four ways a response can arrive unreadable. Matched by
+     * prefix because each message carries a class name or a status number after it.
+     */
+    private val TRANSIENT_ERRORS = listOf(
+        "Gemini 연결 실패",
+        "Gemini 서버 오류",
+        "Gemini 응답을 읽지 못했어요",
+        "Gemini가 JSON이 아닌 답을 보냈어요",
+        "Gemini 응답을 해석하지 못했어요",
+        "Gemini 응답에 번역이 없었어요",
+    )
 
     private fun readAll(stream: java.io.InputStream): String =
         BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText() }
